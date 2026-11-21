@@ -4,10 +4,16 @@
 """
 A kódszerkesztő és a terminál betűtípusa.
 
+A program saját betűket is hoz (fonts/ mappa, mind SIL OFL licenc alatt):
+JetBrains Mono, Cascadia Code, Fira Code, Source Code Pro. Ezeket induláskor
+betölti (load_bundled_fonts), így rendszerbetű nélkül is ugyanúgy néz ki.
+
 Alapértelmezés (ha a Beállításokban nincs mást választva):
-  1. a KDE-ben beállított fix szélességű betű (~/.config/kdeglobals, [General] fixed=)
-  2. az első telepített a PREFERRED listából (modern kódbetűk elöl)
-  3. a Qt rendszer szerinti fix szélességű betűje
+  1. Source Code Pro (a beépített)
+  2. ha valamiért nem töltődött be: a KDE-ben beállított fix szélességű betű
+     (~/.config/kdeglobals, [General] fixed=)
+  3. az első telepített a PREFERRED listából
+  4. a Qt rendszer szerinti fix szélességű betűje
 
 A betűkötések (ligatúrák, pl. "!=" → "≠") ki vannak kapcsolva: a terminál
 cellarácsát elrontanák, a kódban pedig megtévesztők lehetnek.
@@ -20,6 +26,10 @@ from PySide6.QtCore import QSettings
 from PySide6.QtGui import QFont, QFontDatabase
 
 from app_version import APP_ID
+
+# A beépített betűk mappája: fejlesztéskor a projektgyökér, telepítve
+# /usr/share/pystudio-mini/fonts
+FONTS_DIR = Path(__file__).resolve().parent.parent / "fonts"
 
 PREFERRED = (
     "JetBrains Mono",
@@ -35,6 +45,22 @@ PREFERRED = (
     "Noto Mono",
     "Liberation Mono",
 )
+
+# A beépített alapértelmezett kódbetű
+DEFAULT_FAMILY = "Source Code Pro"
+
+_bundled_loaded = False
+
+
+def load_bundled_fonts() -> None:
+    """A fonts/ mappa .ttf fájljainak betöltése (egyszer; a QApplication után hívandó)."""
+    global _bundled_loaded
+    if _bundled_loaded:
+        return
+    _bundled_loaded = True
+    for path in sorted(FONTS_DIR.glob("*/*.ttf")):
+        QFontDatabase.addApplicationFont(str(path))
+
 
 DEFAULT_EDITOR_SIZE = 11
 DEFAULT_TERMINAL_SIZE = 10
@@ -59,7 +85,8 @@ _NOT_FOR_CODE = ("emoji", "signwriting", "symbol", "dingbat")
 
 
 def monospace_families() -> list[str]:
-    """A telepített, kódhoz használható fix szélességű betűcsaládok."""
+    """A telepített és beépített, kódhoz használható fix szélességű betűcsaládok."""
+    load_bundled_fonts()
     return [
         f
         for f in QFontDatabase.families()
@@ -68,7 +95,10 @@ def monospace_families() -> list[str]:
 
 
 def default_family() -> str:
+    load_bundled_fonts()
     installed = set(QFontDatabase.families())
+    if DEFAULT_FAMILY in installed:
+        return DEFAULT_FAMILY
     kde = _kde_fixed_family()
     if kde and kde in installed:
         return kde
@@ -80,6 +110,7 @@ def default_family() -> str:
 
 def family() -> str:
     """A választott betűcsalád; ha nincs (vagy már nincs telepítve), az alapértelmezett."""
+    load_bundled_fonts()
     chosen = str(_settings().value("fonts/family", "") or "")
     if chosen and chosen in QFontDatabase.families():
         return chosen

@@ -4,6 +4,7 @@
 pystudio_mini/
 ├── main.py                  # Indítás (QApplication + MiniIDE); argumentum: mappa vagy fájl
 ├── icons/                   # Alkalmazásikon (pystudio-mini.svg)
+├── fonts/                   # Beépített kódbetűk (JetBrains Mono, Cascadia Code, Fira Code, Source Code Pro; SIL OFL)
 ├── packaging/deb/           # build_deb.sh, control.in, .desktop
 ├── teszt/                   # teszt.html + teszt.css + teszt.md az előnézet kipróbálásához
 ├── app_version.py           # Ág-identitás: név, verzió, csatorna (EGYETLEN hely, ágonként eltér)
