@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3daee9"/>
+      <stop offset="1" stop-color="#2471a3"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="44" fill="url(#bg)"/>
+  <rect x="16" y="16" width="224" height="224" rx="44" fill="none" stroke="#1b5e8a" stroke-width="4" opacity="0.5"/>
+  <!-- </> kódjel -->
+  <path d="M96 80 52 128l44 48" fill="none" stroke="#ffffff" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M160 80l44 48-44 48" fill="none" stroke="#ffffff" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M140 64 116 192" fill="none" stroke="#ffd43b" stroke-width="18" stroke-linecap="round"/>
+</svg>

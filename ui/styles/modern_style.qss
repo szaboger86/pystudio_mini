@@ -1,0 +1,360 @@
+/*
+ * PyStudio Mini – Modern stílus (világos)
+ * A Pénzügyi Napló modern stílusának színvilága: kék menüsor, lekerekített elemek.
+ *
+ * A sötét színmódot a program ebből állítja elő (to_dark_qss), a kézi
+ * finomhangolások a modern_style_dark.qss fájlban vannak.
+ * Helyőrzők: {{ARROW_DOWN}}, {{ARROW_UP}}, {{CLOSE}}, {{CLOSE_HOVER}}
+ */
+
+QMainWindow {
+    background-color: #f5f7fa;
+}
+
+QToolTip {
+    background-color: #243042;
+    color: #ffffff;
+    border: none;
+    border-radius: 6px;
+    padding: 5px 8px;
+}
+
+QSplitter::handle { background-color: #dee2e6; }
+QSplitter::handle:horizontal { width: 1px; }
+QSplitter::handle:vertical { height: 1px; }
+QSplitter::handle:hover { background-color: #2c5aa0; }
+
+/* ------------------------------------------------------- Menüsor és menük */
+
+QMenuBar {
+    background-color: #2c5aa0;
+    color: #ffffff;
+    padding: 2px;
+}
+QMenuBar::item {
+    background-color: transparent;
+    padding: 6px 12px;
+    border-radius: 4px;
+}
+QMenuBar::item:selected { background-color: #1e3a6e; }
+
+QMenu {
+    background-color: #ffffff;
+    border: 1px solid #dee2e6;
+    border-radius: 6px;
+    padding: 6px;
+}
+QMenu::item {
+    padding: 6px 24px 6px 12px;
+    border-radius: 4px;
+}
+QMenu::item:selected {
+    background-color: #e3f2fd;
+    color: #1976d2;
+}
+QMenu::item:disabled { color: #adb5bd; }
+QMenu::separator {
+    height: 1px;
+    background-color: #e9ecef;
+    margin: 4px 6px;
+}
+
+/* ---------------------------------------------------------------- Eszköztár */
+
+QToolBar {
+    background-color: #f5f7fa;
+    border: none;
+    border-bottom: 1px solid #dee2e6;
+    padding: 4px 6px;
+    spacing: 4px;
+}
+QToolBar::separator {
+    width: 1px;
+    background-color: #dee2e6;
+    /* nagyobb térköz a gombcsoportok (Megnyitás/Mentés | Futtatás/Leállítás | Terminál) között */
+    margin: 4px 16px;
+}
+QToolButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 4px 8px;
+    color: #495057;
+}
+QToolButton:hover {
+    background-color: #e3f2fd;
+    border-color: #bbdefb;
+}
+QToolButton:pressed, QToolButton:checked { background-color: #bbdefb; }
+QToolButton:disabled { color: #adb5bd; }
+QToolButton::menu-indicator { image: none; width: 0px; }
+
+/* -------------------------------------------------------------- Állapotsor */
+
+QStatusBar {
+    background-color: #f5f7fa;
+    border-top: 1px solid #dee2e6;
+    color: #495057;
+}
+QStatusBar::item { border: none; }
+QStatusBar QToolButton { padding: 1px 6px; }
+
+/* ---------------------------------------------------------------------- Fülek */
+
+QTabWidget::pane {
+    border: none;
+    background-color: #f5f7fa;
+}
+QTabBar { background-color: #f5f7fa; }
+QTabBar::tab {
+    background-color: #e8ecef;
+    color: #495057;
+    padding: 6px 16px;
+    margin-right: 3px;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+}
+QTabBar::tab:selected {
+    background-color: #ffffff;
+    color: #2c5aa0;
+}
+QTabBar::tab:hover:!selected { background-color: #dce1e6; }
+QTabBar::close-button {
+    image: url("{{CLOSE}}");
+    subcontrol-position: right;
+    margin: 2px;
+}
+QTabBar::close-button:hover { image: url("{{CLOSE_HOVER}}"); }
+
+/* ---------------------------------------------------------- Fák és listák */
+
+QTreeView, QListView {
+    background-color: #ffffff;
+    alternate-background-color: #f8f9fa;
+    border: none;
+    outline: 0;
+    show-decoration-selected: 1;
+}
+QTreeView::item { padding: 2px 0px; }
+QTreeView::item:hover { background-color: #f1f5fb; }
+QTreeView::item:selected {
+    background-color: #e3f2fd;
+    color: #1976d2;
+}
+
+/* -------------------------------------------------------------- Görgetősávok */
+
+QScrollBar:vertical { background: transparent; width: 10px; }
+QScrollBar:horizontal { background: transparent; height: 10px; }
+QScrollBar::handle:vertical {
+    background-color: #ced4da;
+    border-radius: 4px;
+    min-height: 24px;
+    margin: 2px;
+}
+QScrollBar::handle:horizontal {
+    background-color: #ced4da;
+    border-radius: 4px;
+    min-width: 24px;
+    margin: 2px;
+}
+QScrollBar::handle:hover { background-color: #2c5aa0; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0px; height: 0px; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+
+/* ------------------------------------------------------- Párbeszédablakok */
+
+QLineEdit, QComboBox, QSpinBox {
+    border: 2px solid #e0e0e0;
+    border-radius: 6px;
+    padding: 5px 8px;
+    background-color: #ffffff;
+    color: #212529;
+}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border-color: #2c5aa0; }
+QComboBox::drop-down { border: none; width: 24px; }
+QComboBox::down-arrow {
+    image: url("{{ARROW_DOWN}}");
+    width: 12px;
+    height: 12px;
+}
+QComboBox QAbstractItemView {
+    background-color: #ffffff;
+    border: 1px solid #dee2e6;
+    selection-background-color: #e3f2fd;
+    selection-color: #1976d2;
+}
+
+QPushButton {
+    background-color: #2c5aa0;
+    color: #ffffff;
+    border: none;
+    border-radius: 6px;
+    padding: 7px 16px;
+    min-width: 64px;
+    font-weight: 600;
+}
+QPushButton:hover { background-color: #1e3a6e; }
+QPushButton:pressed { background-color: #152847; }
+QPushButton:disabled { background-color: #adb5bd; }
+
+QGroupBox {
+    background-color: #ffffff;
+    border: 1px solid #dee2e6;
+    border-radius: 10px;
+    margin-top: 10px;
+    padding: 14px 10px 8px 10px;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 12px;
+    padding: 0px 6px;
+    color: #2c5aa0;
+    font-weight: 600;
+}
+
+/* ----------------------------------------------------- Saját widgetek */
+
+ProblemsPanel {
+    background-color: #ffffff;
+    color: #212529;
+}
+
+/* ------------------------------------------------- Beállítások / Névjegy */
+
+QDialog#settingsDialog { background-color: #f2f2f2; }
+#settingsSidebar {
+    background-color: #e7e7e7;
+    border: 1px solid #b8b8b8;
+}
+#settingsContent {
+    background-color: #ffffff;
+    border: 1px solid #b8b8b8;
+}
+QPushButton#settingsCategoryButton {
+    background-color: transparent;
+    color: #202020;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    padding: 7px 10px;
+    text-align: left;
+    font-weight: normal;
+    min-width: 0px;
+}
+QPushButton#settingsCategoryButton:hover {
+    background-color: #dcdcdc;
+    border: 1px solid #b8b8b8;
+}
+QPushButton#settingsCategoryButton:checked {
+    background-color: #cfcfcf;
+    border: 1px solid #9e9e9e;
+    font-weight: bold;
+}
+#settingsPageTitle { color: #202020; font-size: 20px; font-weight: bold; }
+#settingsSectionTitle { color: #202020; font-size: 14px; font-weight: bold; margin-top: 8px; }
+#settingsDescriptionLabel { color: #404040; }
+#settingsFieldLabel { color: #202020; font-weight: bold; }
+#settingsMutedLabel { color: #606060; }
+QPushButton#settingsCloseButton, QPushButton#settingsActionButton {
+    background-color: #e4e4e4;
+    color: #202020;
+    border: 1px solid #a8a8a8;
+    border-radius: 4px;
+    padding: 6px 14px;
+    font-weight: normal;
+}
+QPushButton#settingsCloseButton:hover, QPushButton#settingsActionButton:hover {
+    background-color: #d8d8d8;
+}
+QScrollArea#settingsPageScroll, QWidget#settingsPageViewport {
+    background: transparent;
+    border: none;
+}
+
+/* ------------------------------------------------------------ Rádiógombok */
+
+QRadioButton { spacing: 8px; }
+QRadioButton::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid #a0a5aa;
+    border-radius: 8px;
+    background-color: #ffffff;
+}
+QRadioButton::indicator:hover { border-color: #2c5aa0; }
+QRadioButton::indicator:checked {
+    border: 5px solid #2c5aa0;
+    width: 6px;
+    height: 6px;
+    background-color: #ffffff;
+}
+
+/* ------------------------------------------------------- Projektfa fejléce */
+
+#projectTreeHeader {
+    background-color: #e8ecef;
+    border-bottom: 1px solid #dee2e6;
+}
+#projectTreeTitle {
+    font-weight: bold;
+    color: #2c5aa0;
+    padding: 2px 0px;
+}
+#projectTreePlaceholder { color: #6c757d; padding: 12px; }
+
+/* ------------------------------------------------------- Számmezők (spinbox) */
+
+QSpinBox { padding-right: 20px; }
+QSpinBox::up-button, QSpinBox::down-button {
+    subcontrol-origin: border;
+    width: 18px;
+    border: none;
+    background: transparent;
+}
+QSpinBox::up-button { subcontrol-position: top right; }
+QSpinBox::down-button { subcontrol-position: bottom right; }
+QSpinBox::up-button:hover, QSpinBox::down-button:hover { background-color: #e3f2fd; }
+QSpinBox::up-arrow { image: url("{{ARROW_UP}}"); width: 10px; height: 10px; }
+QSpinBox::down-arrow { image: url("{{ARROW_DOWN}}"); width: 10px; height: 10px; }
+
+/* -------------------------------------------------------------- Varázslók */
+
+QLabel#wizardErrorLabel { color: #c0392b; font-weight: bold; }
+QLabel#wizardSuccessLabel { color: #1e8e5a; font-weight: bold; }
+QLabel#wizardWarningLabel {
+    color: #9a5b00;
+    background-color: #fff4e5;
+    border: 1px solid #9a5b00;
+    border-radius: 4px;
+    padding: 6px 8px;
+}
+
+/* ----------------------------------------------- Oldalsáv ikonsora + Git panel */
+
+#activityBar {
+    background-color: #e8ecef;
+    border-right: 1px solid #dee2e6;
+}
+QToolButton#activityButton {
+    border: none;
+    border-left: 3px solid transparent;
+    border-radius: 0px;
+    padding: 4px;
+}
+QToolButton#activityButton:hover { background-color: #e3f2fd; }
+QToolButton#activityButton:checked {
+    border-left: 3px solid #2c5aa0;
+    background-color: #e3f2fd;
+}
+QLabel#gitSectionTitle {
+    font-weight: bold;
+    color: #2c5aa0;
+    padding-top: 4px;
+}
+QLabel#gitBranchPath { padding: 2px 0px 4px 0px; }
+QPushButton#gitCommitButton {
+    background-color: #2c5aa0;
+    color: #ffffff;
+    border-color: #2c5aa0;
+    font-weight: bold;
+}

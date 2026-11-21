@@ -1,0 +1,1714 @@
+import json
+import os
+import shlex
+import shutil
+import subprocess
+from pathlib import Path
+from typing import ClassVar
+
+from PySide6.QtCore import QEvent, QFile, QProcess, QSize, Qt, QTimer
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QGuiApplication,
+    QIcon,
+    QKeySequence,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QInputDialog,
+    QLabel,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QSizePolicy,
+    QSplitter,
+    QTabWidget,
+    QToolBar,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+    QWidgetAction,
+)
+
+from app_version import WINDOW_TITLE
+from ui import view_prefs
+from ui.about_dialog import AboutDialog
+from ui.color_scheme import themed_icon
+from ui.desktop import open_path, show_in_folder
+from ui.editor import CodeEditor
+from ui.git import (
+    GIT,
+    GitInfo,
+    GitWatcher,
+    is_valid_branch_name,
+    local_branches,
+    run_git,
+)
+from ui.git_panel import GitPanel
+from ui.icons import icon as own_icon
+from ui.interpreter import (
+    find_project_root,
+    find_project_venvs,
+    interpreter_label,
+    is_within,
+    python_version,
+    system_python,
+    venv_dir_of,
+    venv_python,
+)
+from ui.linter import ruff_command, ruff_fix_and_format
+from ui.preview import PreviewPanel, preview_kind
+from ui.problems import ProblemsPanel
+from ui.project_tree import ProjectTreeWidget
+from ui.settings import (
+    TOOLBAR_STYLES,
+    SettingsDialog,
+    app_settings,
+    external_terminal,
+    run_mode,
+    toolbar_style,
+)
+from ui.tabs import ProjectTabWidget
+from ui.templates import EXECUTABLE_SUFFIXES, template_for
+from ui.terminal import find_terminal, launch_in_terminal
+from ui.terminal_widget import TerminalWidget
+from ui.theme import PALETTE, apply_theme, current_stylesheet, is_dark, theme_signals
+
+# Az összes nyitott IDE-ablak (referencia nélkül a Python törölné őket)
+_windows: list["MiniIDE"] = []
+
+_settings = app_settings
+
+
+class MiniIDE(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowTitle(WINDOW_TITLE)
+        self.resize(1200, 800)
+
+        self.project_root: Path | None = None
+        # A felhasználó által kiválasztott értelmező; None = automatikus felismerés
+        self.interpreter: Path | None = None
+        # Új venv létrehozásakor figyeljük, mikor készül el (a terminálban fut)
+        self._venv_watch = QTimer(self)
+        self._venv_watch.setInterval(1000)
+        self._venv_watch.timeout.connect(self._check_new_venv)
+        self._venv_watch_left = 0
+
+        self.git = GitWatcher(self)
+        self.git.info_changed.connect(self._on_git_info)
+
+        self._create_actions()
+        self._setup_ui()
+        self._setup_menubar()
+        self._setup_toolbar()
+        self._setup_statusbar()
+        self._restore_layout(first_window=not _windows)
+        self._restore_view()
+
+        # Stíluslap az ablakra (a gyerekei – menük, saját párbeszédablakok – öröklik)
+        self.setStyleSheet(current_stylesheet())
+        theme_signals.changed.connect(lambda: self.setStyleSheet(current_stylesheet()))
+
+        _windows.append(self)
+
+    # ------------------------------------------------------------------ UI
+
+    def _create_actions(self):
+        self.open_file_action = QAction("Fájl megnyitása…", self)
+        self.open_file_action.setShortcut(QKeySequence("Ctrl+Shift+O"))
+        self.open_file_action.triggered.connect(self.open_single_file_dialog)
+
+        self.open_folder_action = QAction("Mappa megnyitása…", self)
+        self.open_folder_action.setShortcut(QKeySequence("Ctrl+O"))
+        self.open_folder_action.triggered.connect(self.open_folder)
+
+        self.new_file_action = QAction("Új fájl…", self)
+        self.new_file_action.setShortcut(QKeySequence("Ctrl+N"))
+        self.new_file_action.triggered.connect(lambda: self.new_file())
+
+        self.new_folder_action = QAction("Új mappa…", self)
+        self.new_folder_action.setShortcut(QKeySequence("Ctrl+Shift+N"))
+        self.new_folder_action.triggered.connect(lambda: self.new_folder())
+
+        self.save_as_action = QAction("Mentés másként…", self)
+        self.save_as_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
+        self.save_as_action.triggered.connect(self.save_as)
+
+        self.save_action = QAction("Mentés", self)
+        self.save_action.setShortcut(QKeySequence("Ctrl+S"))
+        self.save_action.triggered.connect(self.save_current_file)
+
+        self.exit_action = QAction("Kilépés", self)
+        self.exit_action.setShortcut(QKeySequence("Ctrl+Q"))
+        self.exit_action.triggered.connect(self.close)
+
+        self.format_action = QAction("Ruff: javítás és formázás", self)
+        self.format_action.setShortcut(QKeySequence("Ctrl+Shift+I"))
+        self.format_action.triggered.connect(self.format_current_file)
+
+        self.run_action = QAction("Futtatás", self)
+        self.run_action.setShortcut(QKeySequence("F5"))
+        self.run_action.triggered.connect(self.run_current)
+
+        self.package_action = QAction("Csomag készítése a projektből…", self)
+        self.package_action.setToolTip("deb, rpm, Arch vagy Flatpak csomag a projektből")
+        self.package_action.triggered.connect(self.build_package)
+
+        self.build_backup_action = QAction("Build and Backup", self)
+        self.build_backup_action.setToolTip("A Build and Backup program indítása (csomagok és mentések)")
+        self.build_backup_action.triggered.connect(self.launch_build_backup)
+
+        self.run_terminal_action = QAction("Futtatás külső terminálablakban", self)
+        self.run_terminal_action.setShortcut(QKeySequence("Ctrl+F5"))
+        self.run_terminal_action.triggered.connect(self.run_in_terminal)
+
+        self.stop_action = QAction("Leállítás", self)
+        self.stop_action.setShortcut(QKeySequence("Shift+F5"))
+        self.stop_action.setEnabled(False)
+        self.stop_action.triggered.connect(self.stop_running_script)
+
+        self.open_terminal_action = QAction("Terminál", self)
+        self.open_terminal_action.setShortcut(QKeySequence("Ctrl+Shift+J"))
+        self.open_terminal_action.triggered.connect(self.show_terminal_panel)
+
+        # --- Nézet menü (pipálható; az állapot újraindítás után is megmarad)
+        def view_toggle(text: str, slot, shortcut: str = "") -> QAction:
+            action = QAction(text, self)
+            action.setCheckable(True)
+            if shortcut:
+                action.setShortcut(QKeySequence(shortcut))
+            action.toggled.connect(slot)
+            return action
+
+        self.view_tree_action = view_toggle("Projektfa", self._set_tree_visible)
+        self.view_panel_action = view_toggle(
+            "Alsó panel (terminál, problémák)", self._set_panel_visible, "Ctrl+J"
+        )
+        self.view_statusbar_action = view_toggle("Állapotsor", self._set_statusbar_visible)
+        self.view_ruff_action = view_toggle("Ruff-ellenőrzés", self._set_ruff_enabled)
+        self.view_lens_action = view_toggle(
+            "Hibák a sor végén (ErrorLens)", self._set_error_lens_enabled
+        )
+        self.preview_action = view_toggle(
+            "Előnézet (Markdown, HTML)", self._set_preview_visible, "Ctrl+Shift+V"
+        )
+
+        # Eszköztár: mód (standard / szalag – később) és szövegstílus
+        self.toolbar_mode_group = QActionGroup(self)
+        self.toolbar_standard_action = QAction("Standard eszköztár", self, checkable=True)
+        self.toolbar_ribbon_action = QAction("Szalag / ribbon (hamarosan)", self, checkable=True)
+        self.toolbar_ribbon_action.setEnabled(False)
+        for action in (self.toolbar_standard_action, self.toolbar_ribbon_action):
+            self.toolbar_mode_group.addAction(action)
+        self.toolbar_standard_action.setChecked(True)
+
+        self.toolbar_style_group = QActionGroup(self)
+        self.toolbar_style_actions: dict[str, QAction] = {}
+        for key, (label, _style) in TOOLBAR_STYLES.items():
+            action = QAction(label, self, checkable=True)
+            action.triggered.connect(lambda _c=False, k=key: self._set_toolbar_style(k))
+            self.toolbar_style_group.addAction(action)
+            self.toolbar_style_actions[key] = action
+
+        self.external_terminal_action = QAction("Külső terminál nyitása a projektben", self)
+        self.external_terminal_action.triggered.connect(self.open_terminal)
+
+        self.about_action = QAction("Névjegy", self)
+        self.about_action.triggered.connect(lambda: AboutDialog(self).exec())
+
+        self.settings_action = QAction("Beállítások…", self)
+        self.settings_action.setShortcut(QKeySequence("Ctrl+,"))
+        self.settings_action.triggered.connect(self.open_settings)
+
+        if find_terminal() is None:
+            self.run_terminal_action.setEnabled(False)
+            self.external_terminal_action.setEnabled(False)
+
+    def _setup_ui(self):
+        self.project_tree = ProjectTreeWidget()
+        self.project_tree.file_activated.connect(self.open_file)
+        self.project_tree.context_menu_requested.connect(self._on_tree_context_menu)
+
+        # Oldalsáv második nézete: Git (commit, változások, ágak útja, commitok)
+        self.git_panel = GitPanel()
+        self.git_panel.before_git = self._save_all_before_git
+        self.git_panel.after_change = self._after_git_panel_change
+        self.git_panel.open_file = self.open_file
+        self.git_panel.flash = self._flash
+        self.project_tree.add_view(self.git_panel, "Git")
+        # F2 / Delete a fában (csak ott, a szerkesztőben a Delete törlés marad)
+        for shortcut, slot in (("F2", self.rename_path), ("Del", self.delete_path)):
+            action = QAction(self.project_tree.tree)
+            action.setShortcut(QKeySequence(shortcut))
+            action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+            action.triggered.connect(lambda _c=False, f=slot: self._tree_shortcut(f))
+            self.project_tree.tree.addAction(action)
+
+        self.tabs = ProjectTabWidget()
+        self.tabs.tabCloseRequested.connect(self._close_tab)
+        self.tabs.currentChanged.connect(lambda _i: self._update_cursor_label())
+        self.tabs.currentChanged.connect(lambda _i: self._update_preview_source())
+
+        # Élő előnézet (Markdown / HTML) a szerkesztő mellett; alapból rejtett
+        self.preview = PreviewPanel()
+        self.preview.file_link_clicked.connect(self.open_path)
+        self.preview.hide()
+        self.editor_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.editor_splitter.addWidget(self.tabs)
+        self.editor_splitter.addWidget(self.preview)
+        self.editor_splitter.setCollapsible(0, False)
+        self.editor_splitter.setSizes([600, 400])
+
+        self.terminal = TerminalWidget()
+        self.terminal.shell_exited.connect(self._update_stop_action)
+
+        self.problems = ProblemsPanel()
+        self.problems.problem_activated.connect(self._goto_problem)
+        self.problems.count_changed.connect(self._update_problems_title)
+
+        # Alsó panel: Terminál és Problémák fül
+        self.bottom_tabs = QTabWidget()
+        self.bottom_tabs.setDocumentMode(True)
+        self.bottom_tabs.addTab(self.terminal, "Terminál")
+        self.bottom_tabs.addTab(self.problems, "Problémák")
+        self.bottom_tabs.currentChanged.connect(self._on_bottom_tab_changed)
+
+        self.right_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.right_splitter.addWidget(self.editor_splitter)
+        self.right_splitter.addWidget(self.bottom_tabs)
+        self.right_splitter.setStretchFactor(0, 3)
+        self.right_splitter.setStretchFactor(1, 1)
+        self.right_splitter.setCollapsible(0, False)
+
+        self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.main_splitter.addWidget(self.project_tree)
+        self.main_splitter.addWidget(self.right_splitter)
+        self.main_splitter.setStretchFactor(0, 1)
+        self.main_splitter.setStretchFactor(1, 4)
+        self.main_splitter.setCollapsible(1, False)
+
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.main_splitter)
+        self.setCentralWidget(container)
+
+    # Alapméretek: szerkesztő ~72%, alsó panel ~28%; fa ~22%
+    DEFAULT_RIGHT_SIZES = (560, 220)
+    DEFAULT_MAIN_SIZES = (260, 940)
+
+    def _restore_layout(self, first_window: bool):
+        settings = _settings()
+        geometry = settings.value("layout/geometry")
+        if first_window and geometry is not None:
+            self.restoreGeometry(geometry)
+        main_state = settings.value("layout/main_splitter")
+        right_state = settings.value("layout/right_splitter")
+        if main_state is None or not self.main_splitter.restoreState(main_state):
+            self.main_splitter.setSizes(list(self.DEFAULT_MAIN_SIZES))
+        if right_state is None or not self.right_splitter.restoreState(right_state):
+            self.right_splitter.setSizes(list(self.DEFAULT_RIGHT_SIZES))
+        bottom = settings.value("layout/bottom_tab")
+        if bottom is not None:
+            self.bottom_tabs.setCurrentIndex(int(bottom))
+        editor_state = settings.value("layout/editor_splitter")
+        if editor_state is not None:
+            self.editor_splitter.restoreState(editor_state)
+
+    def _save_layout(self):
+        settings = _settings()
+        settings.setValue("layout/geometry", self.saveGeometry())
+        settings.setValue("layout/main_splitter", self.main_splitter.saveState())
+        settings.setValue("layout/right_splitter", self.right_splitter.saveState())
+        settings.setValue("layout/bottom_tab", self.bottom_tabs.currentIndex())
+        settings.setValue("layout/editor_splitter", self.editor_splitter.saveState())
+
+    def _setup_menubar(self):
+        menubar = self.menuBar()
+
+        file_menu = menubar.addMenu("Fájl")
+        file_menu.addAction(self.new_file_action)
+        file_menu.addAction(self.new_folder_action)
+        file_menu.addSeparator()
+        file_menu.addAction(self.open_file_action)
+        file_menu.addAction(self.open_folder_action)
+        file_menu.addSeparator()
+        file_menu.addAction(self.save_action)
+        file_menu.addAction(self.save_as_action)
+        file_menu.addSeparator()
+        file_menu.addAction(self.settings_action)
+        file_menu.addSeparator()
+        file_menu.addAction(self.exit_action)
+
+        code_menu = menubar.addMenu("Kód")
+        code_menu.addAction(self.format_action)
+
+        view_menu = menubar.addMenu("Nézet")
+        view_menu.addAction(self.view_tree_action)
+        view_menu.addAction(self.view_panel_action)
+        view_menu.addAction(self.view_statusbar_action)
+        view_menu.addAction(self.preview_action)
+        view_menu.addSeparator()
+        toolbar_menu = view_menu.addMenu("Eszköztár")
+        toolbar_menu.addAction(self.toolbar_standard_action)
+        toolbar_menu.addAction(self.toolbar_ribbon_action)
+        toolbar_menu.addSeparator()
+        for action in self.toolbar_style_actions.values():
+            toolbar_menu.addAction(action)
+        view_menu.addSeparator()
+        view_menu.addAction(self.view_ruff_action)
+        view_menu.addAction(self.view_lens_action)
+
+        run_menu = menubar.addMenu("Futtatás")
+        run_menu.addAction(self.run_action)
+        run_menu.addAction(self.stop_action)
+        run_menu.addSeparator()
+        run_menu.addAction(self.run_terminal_action)
+        run_menu.addSeparator()
+        run_menu.addAction(self.package_action)
+        run_menu.addAction(self.build_backup_action)
+        run_menu.addSeparator()
+        run_menu.addAction(self.open_terminal_action)
+        run_menu.addAction(self.external_terminal_action)
+
+        help_menu = menubar.addMenu("Súgó")
+        help_menu.addAction(self.about_action)
+
+    # Az eszköztár tartalma adatként: egy későbbi szalagos (ribbon) mód is ebből
+    # építkezhet (csoportok = a "|" közötti részek)
+    TOOLBAR_LAYOUT = (
+        "new_file_action",
+        "open_folder_action",
+        "open_file_action",
+        "save_action",
+        "|",
+        "run_action",
+        "stop_action",
+        "|",
+        "open_terminal_action",
+        "preview_action",
+        "|",
+        "build_backup_action",
+    )
+
+    # Akció → (rendszertéma-ikon neve, saját SVG tartalék a ui/icons.py-ból)
+    ACTION_ICONS: ClassVar[dict[str, tuple[str, str]]] = {
+        "new_file_action": ("document-new", "document-open"),
+        "new_folder_action": ("folder-new", "folder-open"),
+        "save_as_action": ("document-save-as", "document-save"),
+        "open_folder_action": ("folder-open", "folder-open"),
+        "open_file_action": ("document-open", "document-open"),
+        "save_action": ("document-save", "document-save"),
+        "format_action": ("format-text-code", "format"),
+        "run_action": ("media-playback-start", "run"),
+        "package_action": ("package-x-generic", "document-save"),
+        "stop_action": ("media-playback-stop", "stop"),
+        "open_terminal_action": ("utilities-terminal", "terminal"),
+        "preview_action": ("document-preview", "document-open"),
+        "build_backup_action": ("hu.szabogergely.BuildGui", "document-save"),
+        "settings_action": ("configure", "settings"),
+        "exit_action": ("application-exit", "exit"),
+        "about_action": ("help-about", "python"),
+    }
+
+    def _setup_toolbar(self):
+        self.toolbar = QToolBar("Fő eszköztár")
+        self.toolbar.setMovable(False)
+        self.addToolBar(self.toolbar)
+        for name in self.TOOLBAR_LAYOUT:
+            if name == "|":
+                self.toolbar.addSeparator()
+            else:
+                action = getattr(self, name)
+                self.toolbar.addAction(action)
+                # Súgó a gyorsbillentyűvel (csak-ikon módban ebből tudható, mi mit csinál)
+                shortcut = action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+                action.setToolTip(f"{action.text()} ({shortcut})" if shortcut else action.text())
+        self.apply_toolbar_style()
+        self._apply_icons()
+        theme_signals.changed.connect(self._apply_icons)
+
+    def apply_toolbar_style(self):
+        self.toolbar.setToolButtonStyle(toolbar_style())
+        self.toolbar.setIconSize(QSize(22, 22))
+        # A Nézet → Eszköztár menü pipája kövesse (a Beállításokból is változhat)
+        key = app_settings().value("appearance/toolbar_style", "beside")
+        if key in self.toolbar_style_actions:
+            self.toolbar_style_actions[key].setChecked(True)
+
+    # ---------------------------------------------------------------- Nézet
+
+    def _restore_view(self):
+        """A Nézet menü állapota a mentett beállításokból (jelzések nélkül)."""
+        for action, key, apply in (
+            (self.view_tree_action, view_prefs.PROJECT_TREE, self.project_tree.setVisible),
+            (self.view_panel_action, view_prefs.BOTTOM_PANEL, self.bottom_tabs.setVisible),
+            (self.view_statusbar_action, view_prefs.STATUSBAR, self.statusBar().setVisible),
+            (self.view_ruff_action, view_prefs.RUFF, None),
+            (self.view_lens_action, view_prefs.ERROR_LENS, None),
+            (self.preview_action, view_prefs.PREVIEW, self.preview.setVisible),
+        ):
+            on = view_prefs.enabled(key)
+            action.blockSignals(True)
+            action.setChecked(on)
+            action.blockSignals(False)
+            if apply is not None:
+                apply(on)
+        self._update_ruff_label()
+
+    def _set_tree_visible(self, on: bool):
+        self.project_tree.setVisible(on)
+        view_prefs.set_enabled(view_prefs.PROJECT_TREE, on)
+
+    def _set_panel_visible(self, on: bool):
+        self.bottom_tabs.setVisible(on)
+        view_prefs.set_enabled(view_prefs.BOTTOM_PANEL, on)
+        if not on and self.bottom_tabs.isAncestorOf(QApplication.focusWidget()):
+            editor = self.tabs.currentWidget()
+            if editor is not None:
+                editor.setFocus()
+
+    def _set_preview_visible(self, on: bool):
+        self.preview.setVisible(on)
+        view_prefs.set_enabled(view_prefs.PREVIEW, on)
+        self._update_preview_source()
+
+    def _update_preview_source(self):
+        """Az előnézet az aktuális fület kövesse, ha az .md / .html. Ha nem (pl. a
+        hozzá tartozó .css-t szerkeszted), a legutóbbi oldalnál marad – mentéskor
+        frissül, így a CSS változása is azonnal látszik."""
+        editor = self.tabs.currentWidget()
+        if isinstance(editor, CodeEditor) and preview_kind(editor.file_path):
+            self.preview.set_editor(editor)
+            return
+        shown = self.preview.current_editor()
+        if shown is None or self.tabs.indexOf(shown) == -1:
+            self.preview.set_editor(None)
+
+    def _set_statusbar_visible(self, on: bool):
+        self.statusBar().setVisible(on)
+        view_prefs.set_enabled(view_prefs.STATUSBAR, on)
+
+    def _set_toolbar_style(self, key: str):
+        app_settings().setValue("appearance/toolbar_style", key)
+        for window in _windows:
+            window.apply_toolbar_style()
+
+    @staticmethod
+    def _set_ruff_enabled(on: bool):
+        """Globális: minden ablak minden szerkesztőjére vonatkozik."""
+        view_prefs.set_enabled(view_prefs.RUFF, on)
+        for window in _windows:
+            window.view_ruff_action.blockSignals(True)
+            window.view_ruff_action.setChecked(on)
+            window.view_ruff_action.blockSignals(False)
+            window._update_ruff_label()
+            for i in range(window.tabs.count()):
+                editor = window.tabs.widget(i)
+                if isinstance(editor, CodeEditor):
+                    editor.set_ruff_enabled(on)
+
+    @staticmethod
+    def _set_error_lens_enabled(on: bool):
+        view_prefs.set_enabled(view_prefs.ERROR_LENS, on)
+        for window in _windows:
+            window.view_lens_action.blockSignals(True)
+            window.view_lens_action.setChecked(on)
+            window.view_lens_action.blockSignals(False)
+            for i in range(window.tabs.count()):
+                editor = window.tabs.widget(i)
+                if isinstance(editor, CodeEditor):
+                    editor.refresh_error_lens()
+
+    def _update_ruff_label(self):
+        if ruff_command() is None:
+            self.ruff_label.setText("Ruff ✖")
+            self.ruff_label.setToolTip(
+                "A Ruff nincs telepítve.\nTelepítés: sudo apt install pipx && pipx install ruff\n"
+                "(utána indítsd újra a programot)"
+            )
+        elif not view_prefs.enabled(view_prefs.RUFF):
+            self.ruff_label.setText("Ruff ki")
+            self.ruff_label.setToolTip("A Ruff-ellenőrzés ki van kapcsolva (Nézet → Ruff-ellenőrzés)")
+        else:
+            self.ruff_label.setText("Ruff ✔")
+            self.ruff_label.setToolTip(" ".join(ruff_command()))
+
+    def _apply_icons(self):
+        """Rendszertéma-ikonok (pl. Breeze); sötét módban világosra színezve.
+        Ha a rendszer ikontémája nem érhető el, a saját SVG-ikonok lépnek be."""
+        dark = is_dark()
+        for name, (theme_name, fallback) in self.ACTION_ICONS.items():
+            getattr(self, name).setIcon(
+                themed_icon(theme_name, dark, lambda f=fallback: own_icon(f))
+            )
+        if hasattr(self, "git_button"):
+            self.git_button.setIcon(themed_icon("vcs-branch", dark, lambda: own_icon("branch")))
+        self.project_tree.set_view_icon(
+            0, themed_icon("folder", dark, lambda: own_icon("folder-open"))
+        )
+        self.project_tree.set_view_icon(
+            1, themed_icon("vcs-branch", dark, lambda: own_icon("branch"))
+        )
+        if hasattr(self, "venv_button"):
+            self._refresh_interpreter_status()  # a venv-ikon is a színmódhoz igazodjon
+
+    def _setup_statusbar(self):
+        bar = self.statusBar()
+
+        # Bal oldal: git ág + állapot, mellette az átmeneti üzenetek helye
+        self.git_menu = QMenu(self)
+        self.git_menu.setToolTipsVisible(True)
+        self.git_menu.aboutToShow.connect(self._build_git_menu)
+        self.git_button = QToolButton()
+        self.git_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.git_button.setIconSize(QSize(16, 16))
+        self.git_button.setAutoRaise(True)
+        self.git_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.git_button.setMenu(self.git_menu)
+        # A gomb mindig a teljes feliratát kapja; az üzenet csak a maradék helyen él
+        self.git_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        self.message_label = QLabel()
+        self.message_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._message_timer = QTimer(self)
+        self._message_timer.setSingleShot(True)
+        self._message_timer.timeout.connect(self.message_label.clear)
+        bar.addWidget(self.git_button)
+        bar.addWidget(self.message_label, 1)
+        self._on_git_info(None)
+
+        self.cursor_label = QLabel()
+        self.ruff_label = QLabel()
+
+        self.venv_menu = QMenu(self)
+        self.venv_menu.aboutToShow.connect(self._build_interpreter_menu)
+        self.venv_button = QToolButton()
+        self.venv_button.setAutoRaise(True)
+        self.venv_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.venv_button.setIconSize(QSize(16, 16))
+        self.venv_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.venv_button.setMenu(self.venv_menu)
+
+        bar.addPermanentWidget(self.cursor_label)
+        bar.addPermanentWidget(self.ruff_label)
+        bar.addPermanentWidget(self.venv_button)
+        self._refresh_interpreter_status()
+        self._update_cursor_label()
+        self._apply_icons()  # a git gomb ikonja (az eszköztár előbb épült fel)
+
+    def _flash(self, text: str, timeout_ms: int = 4000):
+        """Átmeneti üzenet az állapotsoron (a git gomb mellett, azt nem takarja el)."""
+        self.message_label.setText(text)
+        self._message_timer.start(timeout_ms)
+
+    def _activate(self):
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    # ------------------------------------------------------ Projekt, ablakok
+
+    @staticmethod
+    def window_for_project(root: Path) -> "MiniIDE | None":
+        for window in _windows:
+            if window.project_root == root:
+                return window
+        return None
+
+    @staticmethod
+    def window_with_file(path: Path) -> "MiniIDE | None":
+        for window in _windows:
+            if window._tab_index_of(path) != -1:
+                return window
+        return None
+
+    def set_project(self, root: Path):
+        self.project_root = root.resolve()
+        self.project_tree.set_root_folder(self.project_root)
+        self.setWindowTitle(f"{self.project_root.name} — {WINDOW_TITLE}")
+        self._load_interpreter_choice()
+        self._refresh_interpreter_status()
+        self.git.set_path(self.project_root)
+        for i in range(self.tabs.count()):
+            self._apply_tab_info(i)
+        self._restart_terminal_if_running()
+
+    def open_project_folder(self, folder: Path) -> "MiniIDE":
+        """Megnyitja a mappát: ha már nyitva van, oda vált; ha ez az ablak
+        foglalt (másik projekt és nyitott fülek), új ablakot nyit."""
+        folder = folder.resolve()
+        existing = self.window_for_project(folder)
+        if existing is not None:
+            existing._activate()
+            return existing
+        if self.project_root is None or self.tabs.count() == 0:
+            self.set_project(folder)
+            return self
+        window = MiniIDE()
+        window.set_project(folder)
+        window.show()
+        return window
+
+    def open_path(self, path: Path) -> "MiniIDE":
+        """Fájl megnyitása a megfelelő ablakban: ha más projekthez tartozik, új ablakba."""
+        path = path.resolve()
+
+        owner = self.window_with_file(path)
+        if owner is None:
+            for window in _windows:
+                if window.project_root and is_within(path, window.project_root):
+                    owner = window
+                    break
+        if owner is not None:
+            owner.open_file(path)
+            owner._activate()
+            return owner
+
+        root = find_project_root(path)
+        empty_here = self.project_root is None and self.tabs.count() == 0
+        loose_here = self.project_root is None and root is None
+        if empty_here or loose_here:
+            if root is not None:
+                self.set_project(root)
+            self.open_file(path)
+            return self
+
+        window = MiniIDE()
+        if root is not None:
+            window.set_project(root)
+        window.open_file(path)
+        window.show()
+        return window
+
+    def open_single_file_dialog(self):
+        start_dir = str(self.project_root or Path.home())
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Fájl megnyitása",
+            start_dir,
+            "Python fájlok (*.py);;Szöveges fájlok (*.txt *.md *.json *.toml);;Minden fájl (*)",
+        )
+        if file_path:
+            self.open_path(Path(file_path))
+
+    def open_folder(self):
+        start_dir = str(self.project_root or Path.home())
+        folder = self._choose_folder("Projekt mappa kiválasztása", start_dir)
+        if folder:
+            self.open_project_folder(Path(folder))
+
+    # ---------------------------------------------------------- Fülek, fájlok
+
+    def _choose_folder(self, title: str, start_dir: str) -> str:
+        """Mappaválasztó. A "csak mappák" (ShowDirsOnly) kapcsoló nélkül a KDE a
+        megszokott fájlablakot adja mappaválasztó módban (dupla kattintás = belépés);
+        vele a régi fanézetes ablakot, ahol a dupla kattintás átnevezést indít."""
+        return QFileDialog.getExistingDirectory(
+            self, title, start_dir, QFileDialog.Option(0)
+        )
+
+    def _tab_index_of(self, path: Path) -> int:
+        for i in range(self.tabs.count()):
+            editor = self.tabs.widget(i)
+            if isinstance(editor, CodeEditor) and editor.file_path == path:
+                return i
+        return -1
+
+    def open_file(self, path: Path):
+        path = path.resolve()
+        idx = self._tab_index_of(path)
+        if idx != -1:
+            self.tabs.setCurrentIndex(idx)
+            return
+
+        try:
+            content = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            QMessageBox.warning(self, "Hiba", f"Nem sikerült megnyitni a fájlt:\n{exc}")
+            return
+
+        editor = CodeEditor(path)
+        editor.setPlainText(content)
+        editor.is_dirty = False
+        editor.document().modificationChanged.connect(
+            lambda _modified, ed=editor: self._update_tab_title(ed)
+        )
+        editor.cursorPositionChanged.connect(self._update_cursor_label)
+        editor.diagnostics_changed.connect(
+            lambda items, ed=editor: self.problems.set_problems(
+                ed.file_path, items, self._location_label(ed.file_path)
+            )
+        )
+
+        idx = self.tabs.addTab(editor, path.name)
+        self._apply_tab_info(idx)
+        self.tabs.setCurrentIndex(idx)
+
+    def _apply_tab_info(self, idx: int):
+        """A fül második sora és tooltipje: melyik projekthez (és almappához) tartozik."""
+        editor = self.tabs.widget(idx)
+        if not isinstance(editor, CodeEditor):
+            return
+        path = editor.file_path
+        sub = self._location_label(path)
+        inside = self.project_root is not None and is_within(path, self.project_root)
+        project = self.project_root.name if inside else "—"
+        self.tabs.tabBar().setTabData(idx, sub)
+        self.tabs.setTabToolTip(idx, f"{path}\nProjekt: {project}")
+        # A QTabBar gyorsítótárazza a fülméreteket; ez kikényszeríti az újraszámolást
+        bar = self.tabs.tabBar()
+        bar.setIconSize(bar.iconSize())
+
+    def _location_label(self, path: Path) -> str:
+        """Pl. "projA/ui" – a fül második sorához és a Problémák panelhez."""
+        if self.project_root and is_within(path, self.project_root):
+            rel_dir = path.parent.relative_to(self.project_root).as_posix()
+            name = self.project_root.name
+            return name if rel_dir == "." else f"{name}/{rel_dir}"
+        return "projekten kívül"
+
+    def _update_tab_title(self, editor: CodeEditor):
+        idx = self.tabs.indexOf(editor)
+        if idx != -1:
+            mark = " *" if editor.is_dirty else ""
+            self.tabs.setTabText(idx, f"{editor.file_path.name}{mark}")
+
+    def _update_cursor_label(self):
+        editor = self.tabs.currentWidget()
+        if isinstance(editor, CodeEditor):
+            cursor = editor.textCursor()
+            line = cursor.blockNumber() + 1
+            col = cursor.positionInBlock() + 1
+            self.cursor_label.setText(f"Sor {line}, Oszlop {col}")
+        else:
+            self.cursor_label.setText("")
+
+    def save_current_file(self) -> bool:
+        editor = self.tabs.currentWidget()
+        if not isinstance(editor, CodeEditor):
+            return False
+        try:
+            editor.file_path.write_text(editor.toPlainText(), encoding="utf-8")
+            editor.is_dirty = False
+            self._update_tab_title(editor)
+            self.git.schedule()
+            self.preview.refresh()  # pl. a .css mentése után a HTML-oldal is frissüljön
+            return True
+        except OSError as exc:
+            QMessageBox.critical(self, "Mentési hiba", str(exc))
+            return False
+
+    # ------------------------------------------------------- Fájlműveletek
+
+    def _check_new_name(self, folder: Path, name: str) -> Path | None:
+        """Új fájl/mappa neve (almappával is: web/index.html) → teljes út, vagy None."""
+        name = name.strip().strip("/")
+        if not name:
+            return None
+        parts = Path(name).parts
+        if Path(name).is_absolute() or any(p in ("..", ".") for p in parts):
+            QMessageBox.warning(self, "Érvénytelen név", "A név nem lehet abszolút út, és nem tartalmazhat .. részt.")
+            return None
+        target = folder / name
+        if target.exists():
+            QMessageBox.warning(self, "Már létezik", f"Ilyen nevű elem már van:\n{target}")
+            return None
+        return target
+
+    def _relative(self, path: Path) -> str:
+        if self.project_root and is_within(path, self.project_root):
+            rel = path.relative_to(self.project_root).as_posix()
+            return f"{self.project_root.name}/{rel}" if rel != "." else self.project_root.name
+        return str(path)
+
+    def new_file(self, folder: Path | None = None):
+        folder = folder or self.project_tree.selected_folder() or self.project_root
+        if folder is None:
+            file_path, _ = QFileDialog.getSaveFileName(self, "Új fájl", str(Path.home()))
+            if not file_path:
+                return
+            target = Path(file_path)
+        else:
+            name, ok = QInputDialog.getText(
+                self,
+                "Új fájl",
+                f"Az új fájl neve itt: {self._relative(folder)}\n"
+                "Almappa is megadható, pl. web/index.html\n"
+                "(.html, .md, .css, .sh, .py fájl kezdősablonnal indul)",
+            )
+            if not ok:
+                return
+            target = self._check_new_name(folder, name)
+            if target is None:
+                return
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(template_for(target), encoding="utf-8")
+            if target.suffix.lower() in EXECUTABLE_SUFFIXES:
+                target.chmod(target.stat().st_mode | 0o111)
+        except OSError as exc:
+            QMessageBox.critical(self, "Nem sikerült", str(exc))
+            return
+        self.open_path(target)
+        QTimer.singleShot(300, lambda: self.project_tree.select_path(target))
+        self._flash(f"Új fájl: {self._relative(target)}")
+
+    def new_folder(self, folder: Path | None = None):
+        folder = folder or self.project_tree.selected_folder() or self.project_root
+        if folder is None:
+            self._flash("Előbb nyiss meg egy projektmappát (Ctrl+O)")
+            return
+        name, ok = QInputDialog.getText(
+            self, "Új mappa", f"Az új mappa neve itt: {self._relative(folder)}"
+        )
+        if not ok:
+            return
+        target = self._check_new_name(folder, name)
+        if target is None:
+            return
+        try:
+            target.mkdir(parents=True)
+        except OSError as exc:
+            QMessageBox.critical(self, "Nem sikerült", str(exc))
+            return
+        QTimer.singleShot(300, lambda: self.project_tree.select_path(target))
+        self._flash(f"Új mappa: {self._relative(target)}")
+
+    def save_as(self):
+        editor = self.tabs.currentWidget()
+        if not isinstance(editor, CodeEditor):
+            return
+        file_path, _ = QFileDialog.getSaveFileName(self, "Mentés másként", str(editor.file_path))
+        if not file_path:
+            return
+        target = Path(file_path).resolve()
+        if target == editor.file_path:
+            self.save_current_file()
+            return
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(editor.toPlainText(), encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.critical(self, "Mentési hiba", str(exc))
+            return
+        # Az eredeti fül bezárul (változatlanul), az új helyen nyílik meg – így a
+        # kiemelés és az ellenőrzés is az új kiterjesztéshez igazodik
+        editor.is_dirty = False
+        self._close_tab(self.tabs.indexOf(editor))
+        self.open_path(target)
+        self._flash(f"Elmentve: {self._relative(target)}")
+
+    def _tree_shortcut(self, slot):
+        path = self.project_tree.path_at(self.project_tree.tree.currentIndex())
+        if path is not None:
+            slot(path)
+
+    def _editors_under(self, path: Path) -> list[CodeEditor]:
+        return [
+            self.tabs.widget(i)
+            for i in range(self.tabs.count())
+            if isinstance(self.tabs.widget(i), CodeEditor)
+            and (self.tabs.widget(i).file_path == path or is_within(self.tabs.widget(i).file_path, path))
+        ]
+
+    def rename_path(self, path: Path):
+        if path == self.project_root:
+            return
+        new_name, ok = QInputDialog.getText(self, "Átnevezés", "Új név:", text=path.name)
+        new_name = new_name.strip()
+        if not ok or not new_name or new_name == path.name:
+            return
+        if "/" in new_name or new_name in (".", ".."):
+            QMessageBox.warning(self, "Érvénytelen név", "A név nem tartalmazhat perjelet.")
+            return
+        target = path.with_name(new_name)
+        if target.exists():
+            QMessageBox.warning(self, "Már létezik", f"Ilyen nevű elem már van:\n{target}")
+            return
+        try:
+            path.rename(target)
+        except OSError as exc:
+            QMessageBox.critical(self, "Nem sikerült", str(exc))
+            return
+        # A nyitott fülek kövessék az új helyet
+        for editor in self._editors_under(path):
+            old = editor.file_path
+            new = target / old.relative_to(path) if old != path else target
+            if old.suffix.lower() != new.suffix.lower() and not editor.is_dirty:
+                # Más kiterjesztés: újranyitjuk, hogy a kiemelés/ellenőrzés igazodjon
+                self._close_tab(self.tabs.indexOf(editor))
+                self.open_file(new)
+                continue
+            self.problems.remove_file(old)
+            editor.file_path = new
+            idx = self.tabs.indexOf(editor)
+            self._apply_tab_info(idx)
+            self._update_tab_title(editor)
+            editor.refresh_error_lens()  # a Problémák panel az új útvonalra kerüljön
+        self._update_preview_source()
+        QTimer.singleShot(300, lambda: self.project_tree.select_path(target))
+        self._flash(f"Átnevezve: {path.name} → {new_name}")
+
+    def _move_to_trash(self, path: Path) -> bool:
+        """Kukába helyezés (visszaállítható). Végleges törlés soha nem történik."""
+        result = QFile.moveToTrash(str(path))
+        if (result[0] if isinstance(result, tuple) else result) and not path.exists():
+            return True
+        for command in (["gio", "trash", str(path)], ["kioclient", "move", str(path), "trash:/"]):
+            try:
+                done = subprocess.run(command, capture_output=True, timeout=15, check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if done.returncode == 0 and not path.exists():
+                return True
+        return False
+
+    def delete_path(self, path: Path):
+        if path == self.project_root:
+            return
+        kind = "mappát" if path.is_dir() else "fájlt"
+        reply = QMessageBox.question(
+            self,
+            "Áthelyezés a Kukába",
+            f"Áthelyezed a Kukába ezt a {kind}?\n\n{self._relative(path)}\n\n"
+            "A Kukából visszaállítható.",
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        # Az érintett nyitott fülek bezárása (nem mentett változásnál rákérdez)
+        for editor in self._editors_under(path):
+            idx = self.tabs.indexOf(editor)
+            if not self._confirm_discard(idx):
+                return
+            editor.is_dirty = False
+            self._close_tab(self.tabs.indexOf(editor))
+        if self._move_to_trash(path):
+            self._flash(f"A Kukába került: {self._relative(path)}")
+        else:
+            QMessageBox.warning(
+                self,
+                "Nem sikerült",
+                f"Nem sikerült a Kukába helyezni:\n{path}\n\n"
+                "(Végleges törlést a program nem végez – szükség esetén a fájlkezelőben törölheted.)",
+            )
+
+    def _on_tree_context_menu(self, path: Path, global_pos):
+        menu = QMenu(self)
+        folder = path if path.is_dir() else path.parent
+        is_root = path == self.project_root
+
+        if path.is_file():
+            menu.addAction("Megnyitás").triggered.connect(lambda: self.open_file(path))
+            menu.addSeparator()
+        menu.addAction(self.new_file_action.icon(), "Új fájl itt…").triggered.connect(
+            lambda: self.new_file(folder)
+        )
+        menu.addAction(self.new_folder_action.icon(), "Új mappa itt…").triggered.connect(
+            lambda: self.new_folder(folder)
+        )
+        if not is_root:
+            menu.addSeparator()
+            rename = menu.addAction("Átnevezés…")
+            rename.setShortcut(QKeySequence("F2"))
+            rename.triggered.connect(lambda: self.rename_path(path))
+            delete = menu.addAction(themed_icon("user-trash", is_dark()), "Áthelyezés a Kukába")
+            delete.setShortcut(QKeySequence("Del"))
+            delete.triggered.connect(lambda: self.delete_path(path))
+        menu.addSeparator()
+        menu.addAction("Útvonal másolása").triggered.connect(
+            lambda: QGuiApplication.clipboard().setText(str(path))
+        )
+        if self.project_root and is_within(path, self.project_root) and not is_root:
+            menu.addAction("Relatív útvonal másolása").triggered.connect(
+                lambda: QGuiApplication.clipboard().setText(
+                    path.relative_to(self.project_root).as_posix()
+                )
+            )
+        menu.addAction("Megnyitás a fájlkezelőben").triggered.connect(
+            lambda: show_in_folder(path) if not is_root else open_path(path)
+        )
+        menu.addAction("Terminál ebben a mappában").triggered.connect(
+            lambda: (self.show_terminal_panel(), self.terminal.run_command(f"cd {shlex.quote(str(folder))}"))
+        )
+        menu.exec(global_pos)
+
+    def format_current_file(self):
+        editor = self.tabs.currentWidget()
+        if not isinstance(editor, CodeEditor) or editor.file_path.suffix != ".py":
+            return
+        old_text = editor.toPlainText()
+        new_text = ruff_fix_and_format(old_text, editor.file_path)
+        if new_text is None:
+            self._flash("A formázás nem sikerült (szintaxishiba vagy nincs Ruff)", 5000)
+            return
+        if new_text == old_text:
+            self._flash("A fájl már rendben van", 3000)
+            return
+
+        # Egy szerkesztési lépésben cseréljük, így egy Ctrl+Z visszavonja
+        editor.replace_text(new_text)
+        self._flash("Ruff: javítva és formázva", 3000)
+
+    def _confirm_discard(self, index: int) -> bool:
+        """Nem mentett fülnél rákérdez. True, ha a fül bezárható."""
+        editor = self.tabs.widget(index)
+        if not (isinstance(editor, CodeEditor) and editor.is_dirty):
+            return True
+        self.tabs.setCurrentIndex(index)
+        reply = QMessageBox.question(
+            self,
+            "Nem mentett változások",
+            f"Mented a változásokat bezárás előtt?\n({editor.file_path.name})",
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+        )
+        if reply == QMessageBox.StandardButton.Save:
+            return self.save_current_file()
+        return reply == QMessageBox.StandardButton.Discard
+
+    def _close_tab(self, index: int):
+        if not self._confirm_discard(index):
+            return
+        editor = self.tabs.widget(index)
+        self.tabs.removeTab(index)
+        # A removeTab nem törli a widgetet, ezt nekünk kell megtenni
+        if isinstance(editor, CodeEditor):
+            editor.shutdown()
+            self.problems.remove_file(editor.file_path)
+            if self.preview.current_editor() is editor:
+                self.preview.set_editor(None)
+                self._update_preview_source()
+        if editor is not None:
+            editor.deleteLater()
+
+    def _goto_problem(self, path: Path, row: int, column: int):
+        idx = self._tab_index_of(path)
+        if idx == -1:
+            return
+        self.tabs.setCurrentIndex(idx)
+        self.tabs.widget(idx).goto(row, column)
+
+    def _update_problems_title(self, count: int):
+        idx = self.bottom_tabs.indexOf(self.problems)
+        self.bottom_tabs.setTabText(idx, f"Problémák ({count})" if count else "Problémák")
+
+    # ------------------------------------------------- Értelmező (venv)
+
+    def current_python(self) -> Path:
+        if self.interpreter is not None and self.interpreter.exists():
+            return self.interpreter
+        if self.project_root is not None:
+            venvs = find_project_venvs(self.project_root)
+            if venvs:
+                return venvs[0]
+        return system_python()
+
+    def _load_interpreter_choice(self):
+        self.interpreter = None
+        try:
+            data = json.loads(_settings().value("interpreters", "{}") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            data = {}
+        saved = data.get(str(self.project_root))
+        if saved and Path(saved).exists():
+            self.interpreter = Path(saved)
+
+    def _save_interpreter_choice(self):
+        if self.project_root is None:
+            return
+        settings = _settings()
+        try:
+            data = json.loads(settings.value("interpreters", "{}") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            data = {}
+        key = str(self.project_root)
+        if self.interpreter is None:
+            data.pop(key, None)
+        else:
+            data[key] = str(self.interpreter)
+        settings.setValue("interpreters", json.dumps(data))
+
+    def _choose_interpreter(self, python: Path | None):
+        self.interpreter = python
+        self._save_interpreter_choice()
+        self._refresh_interpreter_status()
+        self._restart_terminal_if_running()
+
+    def _refresh_interpreter_status(self):
+        python = self.current_python()
+        version = python_version(str(python)) or "?"
+        label = interpreter_label(python, self.project_root)
+        mode = "" if self.interpreter is not None else " (auto)"
+        # Emoji helyett ikon: a rendszer betűtípusában nem mindig van emoji (üres négyzet)
+        dark = is_dark()
+        if venv_dir_of(python) is not None:
+            self.venv_button.setIcon(
+                themed_icon("text-x-python", dark, lambda: own_icon("python"))
+            )
+            self.venv_button.setText(f"{label} · Python {version}{mode}")
+        else:
+            self.venv_button.setIcon(themed_icon("dialog-warning", dark, lambda: QIcon()))
+            self.venv_button.setText(f"Nincs venv · Python {version}{mode}")
+        self.venv_button.setToolTip(f"Használt értelmező:\n{python}\n\nKattints a módosításhoz")
+
+    def _menu_header(self, menu: QMenu, text: str):
+        """Csoportcím a menüben: elválasztó + félkövér, színes felirat térközzel.
+        (Letiltott menüpont helyett címke, mert azt a Qt halványan rajzolja.)"""
+        menu.addSeparator()
+        label = QLabel(text)
+        label.setStyleSheet(
+            f"font-weight: bold; color: {PALETTE['menu-header']};"
+            "padding: 10px 12px 4px 12px;"
+        )
+        action = QWidgetAction(menu)
+        action.setDefaultWidget(label)
+        action.setEnabled(False)
+        menu.addAction(action)
+
+    def _add_interpreter_item(self, menu: QMenu, text: str, python: Path, current: Path):
+        version = python_version(str(python)) or "?"
+        action = menu.addAction(f"    {text}   —   Python {version}")
+        action.setToolTip(str(python))
+        action.setCheckable(True)
+        action.setChecked(self.interpreter is not None and python == current)
+        action.triggered.connect(lambda _c=False, p=python: self._choose_interpreter(p))
+
+    def _build_interpreter_menu(self):
+        menu = self.venv_menu
+        menu.clear()
+        menu.setToolTipsVisible(True)
+        current = self.current_python()
+
+        auto = menu.addAction(f"Automatikus felismerés (most: {interpreter_label(current, self.project_root)})")
+        auto.setToolTip(
+            "A projekt .venv, venv vagy env mappáját használja;\n"
+            "ha egyik sincs, a rendszer Pythonját."
+        )
+        auto.setCheckable(True)
+        auto.setChecked(self.interpreter is None)
+        auto.triggered.connect(lambda: self._choose_interpreter(None))
+
+        self._menu_header(menu, "A projekt virtuális környezetei")
+        venvs = find_project_venvs(self.project_root) if self.project_root else []
+        for python in venvs:
+            self._add_interpreter_item(
+                menu, interpreter_label(python, self.project_root), python, current
+            )
+        if not venvs:
+            none = menu.addAction("    nincs – lent létrehozhatsz egyet")
+            none.setEnabled(False)
+
+        self._menu_header(menu, "Rendszer")
+        sys_python = system_python()
+        self._add_interpreter_item(menu, f"Rendszer Python ({sys_python})", sys_python, current)
+
+        known = [*venvs, sys_python]
+        if self.interpreter is not None and self.interpreter not in known:
+            self._menu_header(menu, "Egyéni")
+            venv = venv_dir_of(self.interpreter)
+            text = str(venv) if venv is not None else str(self.interpreter)
+            self._add_interpreter_item(menu, text, self.interpreter, current)
+
+        menu.addSeparator()
+        pick_venv = menu.addAction("Másik virtuális környezet (mappa) kiválasztása…")
+        pick_venv.setToolTip("Egy venv mappáját kell kiválasztani, pl. ~/valahol/.venv")
+        pick_venv.triggered.connect(self._pick_venv_folder)
+        pick_python = menu.addAction("Python értelmező (fájl) kiválasztása…")
+        pick_python.setToolTip("Egy python futtatható fájl, pl. /usr/bin/python3.12")
+        pick_python.triggered.connect(self._pick_interpreter_file)
+
+        menu.addSeparator()
+        create = menu.addAction("Virtuális környezet létrehozása a projektben (.venv)")
+        create.setEnabled(
+            self.project_root is not None and not (self.project_root / ".venv").exists()
+        )
+        create.triggered.connect(self.create_venv)
+
+        if self.project_root and (self.project_root / "requirements.txt").exists():
+            install = menu.addAction("requirements.txt telepítése")
+            install.setEnabled(venv_dir_of(current) is not None)
+            install.setToolTip(f"pip install -r requirements.txt  ({current})")
+            install.triggered.connect(self.install_requirements)
+
+        menu.addAction(self.open_terminal_action)
+
+    def _pick_venv_folder(self):
+        start_dir = str(self.project_root or Path.home())
+        folder = self._choose_folder(
+            "Válaszd ki a virtuális környezet mappáját (pl. .venv) – amelyikben bin/python van",
+            start_dir,
+        )
+        if not folder:
+            return
+        python = venv_python(Path(folder))
+        if python is None:
+            QMessageBox.warning(
+                self,
+                "Nem virtuális környezet",
+                f"A kiválasztott mappában nincs bin/python:\n{folder}\n\n"
+                "Magát a venv mappát válaszd (pl. a projekt .venv mappáját), "
+                "ne a projektmappát.\nTipp: a rejtett (ponttal kezdődő) mappákat "
+                "a fájlválasztóban Alt+. mutatja meg.",
+            )
+            return
+        self._choose_interpreter(python)
+        self._flash(f"Értelmező: {python}", 5000)
+
+    def _pick_interpreter_file(self):
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Python értelmező kiválasztása – pl. /usr/bin/python3 vagy <venv>/bin/python",
+            "/usr/bin",
+            "Python értelmező (python python3 python3.*);;Minden fájl (*)",
+        )
+        if not file_path:
+            return
+        python = Path(file_path)
+        version = python_version(str(python))
+        if version is None:
+            QMessageBox.warning(
+                self,
+                "Nem Python értelmező",
+                f"Ez a fájl nem futtatható Python értelmezőként:\n{python}\n\n"
+                "Egy python / python3 nevű programot válassz (pl. /usr/bin/python3).",
+            )
+            return
+        self._choose_interpreter(python)
+        self._flash(f"Értelmező: {python} (Python {version})", 5000)
+
+    def create_venv(self):
+        """A venv a terminálban készül (látszik a folyamat), utána aktiváljuk is."""
+        if self.project_root is None:
+            return
+        python = shlex.quote(str(system_python()))
+        self.show_terminal_panel()
+        self.terminal.run_command(
+            f"cd {shlex.quote(str(self.project_root))} && {python} -m venv .venv "
+            "&& source .venv/bin/activate && echo '✔ .venv kész és aktiválva'"
+        )
+        self._venv_watch_left = 180
+        self._venv_watch.start()
+
+    def _check_new_venv(self):
+        """Akkor kész a venv, ha a pip is települt (az ensurepip a legutolsó lépés)."""
+        self._venv_watch_left -= 1
+        root = self.project_root
+        done = root is not None and (root / ".venv" / "bin" / "pip").exists()
+        if done or self._venv_watch_left <= 0:
+            self._venv_watch.stop()
+            self._refresh_interpreter_status()
+            # A terminál már aktiválta; a későbbi újraindításokhoz is ez legyen a környezet
+            self.terminal.set_start_env(self._terminal_env())
+
+    def install_requirements(self):
+        if self.project_root is None:
+            return
+        python = shlex.quote(str(self.current_python()))
+        self.show_terminal_panel()
+        self.terminal.run_command(
+            f"cd {shlex.quote(str(self.project_root))} && {python} -m pip install -r requirements.txt"
+        )
+
+    # ------------------------------------------------------------- Git
+
+    def _on_git_info(self, info: GitInfo | None):
+        if hasattr(self, "git_panel"):
+            branch = info.branch if info else None
+            if self.git_panel.root != self.git.root:
+                self.git_panel.set_root(self.git.root, branch)
+            else:
+                self.git_panel.mark_stale(branch)
+        button = self.git_button
+        if GIT is None:
+            button.setText("Nincs git")
+            button.setToolTip("A git nincs telepítve")
+            return
+        if info is None:
+            button.setText("nincs git repó")
+            button.setToolTip("A projekt nem git repó – kattints a létrehozáshoz")
+            return
+
+        name = info.branch or f"leválasztva @ {info.commit}"
+        parts = [name]
+        if info.conflicts:
+            parts.append(f"⚠ {info.conflicts} ütközés")
+        if info.changed:
+            parts.append(f"● {info.changed}")
+        if info.untracked:
+            parts.append(f"+{info.untracked}")
+        if info.clean:
+            parts.append("✔")
+        if info.upstream and (info.ahead or info.behind):
+            parts.append(f"↑{info.ahead} ↓{info.behind}")
+        button.setText("  ".join(parts))
+
+        tip = [f"Ág: {name}", f"Repó: {info.root}"]
+        tip.append(
+            "Nincs módosítás"
+            if info.clean
+            else f"Módosított: {info.changed}, új (nem követett): {info.untracked}, "
+            f"ütközés: {info.conflicts}"
+        )
+        if info.upstream:
+            tip.append(f"Követett ág: {info.upstream} (előtte {info.ahead}, mögötte {info.behind})")
+        tip.append("\nKattints az ágváltáshoz")
+        button.setToolTip("\n".join(tip))
+
+    def _build_git_menu(self):
+        menu = self.git_menu
+        menu.clear()
+        root = self.git.root
+
+        if GIT is None:
+            menu.addAction("A git nincs telepítve").setEnabled(False)
+            return
+        if root is None:
+            init = menu.addAction("Git repó létrehozása a projektben (git init)")
+            init.setEnabled(self.project_root is not None)
+            init.triggered.connect(self.git_init)
+            return
+
+        info = self.git.info
+        current = info.branch if info else None
+        branches = local_branches(root)
+
+        self._menu_header(menu, "Helyi ágak")
+        # A perjeles ágak (pl. windows/dev) almenübe kerülnek a prefixük szerint
+        groups: dict[str, list[str]] = {}
+        for branch in branches:
+            prefix = branch.split("/", 1)[0] if "/" in branch else ""
+            groups.setdefault(prefix, []).append(branch)
+
+        for branch in groups.pop("", []):
+            self._add_branch_action(menu, branch, branch, current)
+        for prefix in sorted(groups):
+            sub = menu.addMenu(f"    {prefix}/")
+            sub.setToolTipsVisible(True)
+            for branch in groups[prefix]:
+                self._add_branch_action(sub, branch.split("/", 1)[1], branch, current)
+            if current in groups[prefix]:
+                sub.setTitle(f"    {prefix}/  ●")
+
+        if not branches:
+            menu.addAction("    még nincs commit").setEnabled(False)
+
+        menu.addSeparator()
+        new = menu.addAction("Új ág létrehozása innen…")
+        new.setToolTip(f"Új helyi ág a jelenlegi ({current or info.commit if info else ''}) állapotból")
+        new.triggered.connect(self.create_branch)
+        menu.addAction("Állapot frissítése").triggered.connect(self.git.refresh)
+
+    def _add_branch_action(self, menu: QMenu, text: str, branch: str, current: str | None):
+        action = menu.addAction(f"    {text}")
+        action.setCheckable(True)
+        action.setChecked(branch == current)
+        if branch == current:
+            font = action.font()
+            font.setBold(True)
+            action.setFont(font)
+            action.setToolTip("Ez az aktuális ág")
+        else:
+            action.setToolTip(f"Váltás erre: {branch}")
+            action.triggered.connect(lambda _c=False, b=branch: self.switch_branch(b))
+
+    def _save_all_before_git(self) -> bool:
+        """Ágváltás előtt minden nyitott, módosított fájlt menteni kell. True = mehet."""
+        dirty = [
+            self.tabs.widget(i)
+            for i in range(self.tabs.count())
+            if isinstance(self.tabs.widget(i), CodeEditor) and self.tabs.widget(i).is_dirty
+        ]
+        if not dirty:
+            return True
+        names = "\n".join(f"  • {ed.file_path.name}" for ed in dirty)
+        reply = QMessageBox.question(
+            self,
+            "Nem mentett fájlok",
+            f"Ágváltás előtt mentsem a módosított fájlokat?\n\n{names}",
+            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Cancel,
+        )
+        if reply != QMessageBox.StandardButton.Save:
+            return False
+        for editor in dirty:
+            self.tabs.setCurrentWidget(editor)
+            if not self.save_current_file():
+                return False
+        return True
+
+    def switch_branch(self, branch: str):
+        root = self.git.root
+        if root is None or not self._save_all_before_git():
+            return
+        ok, output = run_git(root, "switch", branch)
+        if not ok:
+            QMessageBox.warning(
+                self,
+                "Ágváltás nem sikerült",
+                f"Nem sikerült átváltani erre: {branch}\n\n{output}\n\n"
+                "Tipp: ha a nem commitolt módosítások ütköznek, előbb commitold "
+                "vagy tedd félre őket (git stash) a terminálban.",
+            )
+            return
+        self._after_branch_change(f"Átváltva: {branch}")
+
+    def create_branch(self):
+        root = self.git.root
+        if root is None:
+            return
+        name, ok = QInputDialog.getText(
+            self,
+            "Új helyi ág",
+            "Az új ág neve (pl. dev, feature/uj-funkcio):\n"
+            "A jelenlegi állapotból jön létre, és rögtön át is vált rá.",
+        )
+        name = name.strip()
+        if not ok or not name:
+            return
+        if not is_valid_branch_name(root, name):
+            QMessageBox.warning(self, "Érvénytelen név", f"Ez nem lehet ág neve: {name!r}")
+            return
+        if name in local_branches(root):
+            QMessageBox.warning(self, "Már létezik", f"Már van ilyen nevű ág: {name}")
+            return
+        if not self._save_all_before_git():
+            return
+        ok, output = run_git(root, "switch", "-c", name)
+        if not ok:
+            QMessageBox.warning(self, "Nem sikerült", output)
+            return
+        self._after_branch_change(f"Új ág létrehozva és kiválasztva: {name}")
+
+    def git_init(self):
+        if self.project_root is None:
+            return
+        ok, output = run_git(self.project_root, "init")
+        if not ok:
+            QMessageBox.warning(self, "git init nem sikerült", output)
+            return
+        self.git.set_path(self.project_root)
+        self._flash("Git repó létrehozva")
+
+    def _after_git_panel_change(self, message: str):
+        """Commit / visszaállítás után: a fájlok tartalma változhatott."""
+        self._after_branch_change(message)
+
+    def launch_build_backup(self):
+        """A Build and Backup külön program – csak elindítjuk (telepítve vagy forrásból)."""
+        exe = shutil.which("build-gui")
+        source = Path.home() / "Projects-helyi" / "Build-GUI" / "main.py"
+        if exe:
+            ok = QProcess.startDetached(exe, [])
+        elif source.is_file():
+            ok = QProcess.startDetached("python3", [str(source)], str(source.parent))
+        else:
+            ok = False
+        ok = ok[0] if isinstance(ok, tuple) else ok
+        if not ok:
+            QMessageBox.warning(
+                self, "Build and Backup",
+                "Nem találom a Build and Backup programot (build-gui).\n"
+                f"Keresett helyek: build-gui parancs, {source}",
+            )
+
+    def _after_branch_change(self, message: str):
+        """Ágváltás után a nyitott fájlok a lemezről újratöltődnek; ami eltűnt, bezárul."""
+        reloaded, closed = 0, []
+        for i in reversed(range(self.tabs.count())):
+            editor = self.tabs.widget(i)
+            if not isinstance(editor, CodeEditor):
+                continue
+            if not editor.file_path.exists():
+                closed.append(editor.file_path.name)
+                self._close_tab(i)
+            elif editor.reload_from_disk():
+                reloaded += 1
+        extra = []
+        if reloaded:
+            extra.append(f"{reloaded} fájl újratöltve")
+        if closed:
+            extra.append(f"bezárva (ezen az ágon nincs): {', '.join(closed)}")
+        self._flash(message + (" – " + "; ".join(extra) if extra else ""), 8000)
+        self.git.refresh()
+
+    def changeEvent(self, event):
+        # Ha visszatérsz az ablakba (pl. külső terminálból), frissül a git állapot
+        if event.type() == QEvent.Type.ActivationChange:
+            self.git.set_active(self.isActiveWindow())
+        super().changeEvent(event)
+
+    # --------------------------------------------------------- Futtatás
+
+    def _current_runnable_editor(self) -> CodeEditor | None:
+        editor = self.tabs.currentWidget()
+        message = None
+        if not isinstance(editor, CodeEditor):
+            message = "Nincs megnyitott fájl a futtatáshoz"
+        elif editor.file_path.suffix != ".py":
+            message = "Csak .py fájl futtatható"
+        elif editor.is_dirty and not self.save_current_file():
+            message = "A mentés nem sikerült, a futtatás elmarad"
+        if message:
+            self._flash(message, 5000)
+            return None
+        return editor
+
+    def _work_dir_for(self, editor: CodeEditor) -> Path:
+        if self.project_root and is_within(editor.file_path, self.project_root):
+            return self.project_root
+        return editor.file_path.parent
+
+    def run_current(self):
+        """F5: a Beállításokban választott helyen futtat."""
+        if run_mode() == "external":
+            self.run_in_terminal()
+        else:
+            self.run_in_panel_terminal()
+
+    def _terminal_env(self) -> dict[str, str | None]:
+        """A venv "aktiválása" környezeti változókkal (mint a source activate)."""
+        venv = venv_dir_of(self.current_python())
+        if venv is None:
+            return {}
+        bin_dir = venv / ("Scripts" if os.name == "nt" else "bin")
+        return {
+            "VIRTUAL_ENV": str(venv),
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            "PYTHONHOME": None,
+        }
+
+    def _ensure_terminal(self):
+        if not self.terminal.running:
+            env = self._terminal_env()
+            self.terminal.set_start_env(env)
+            self.terminal.start(self.project_root or Path.home(), env)
+        self._update_stop_action()
+
+    def _restart_terminal_if_running(self):
+        if self.terminal.running:
+            self.terminal.stop()
+            self._ensure_terminal()
+
+    def show_terminal_panel(self):
+        if not self.view_panel_action.isChecked():
+            self.view_panel_action.setChecked(True)  # elrejtett alsó panel előhozása
+        self.bottom_tabs.setCurrentWidget(self.terminal)
+        self._ensure_terminal()
+        self.terminal.setFocus()
+
+    def _on_bottom_tab_changed(self, _index: int):
+        if self.bottom_tabs.currentWidget() is self.terminal and self.isVisible():
+            self._ensure_terminal()
+
+    def run_in_panel_terminal(self):
+        editor = self._current_runnable_editor()
+        if editor is None:
+            return
+        self.show_terminal_panel()
+        work_dir = self._work_dir_for(editor)
+        command = (
+            f"clear; cd {shlex.quote(str(work_dir))} && "
+            f"{shlex.quote(str(self.current_python()))} {shlex.quote(str(editor.file_path))}"
+        )
+        self.terminal.run_command(command)
+
+    def run_in_terminal(self):
+        editor = self._current_runnable_editor()
+        if editor is None:
+            return
+        # A paramétereket $1/$2-ként adjuk át, így nem kell idézőjelezni az útvonalakat
+        script = (
+            'echo "▶ $1 $2"; echo; "$1" "$2"; code=$?; echo; '
+            'read -r -p "[Kilépési kód: $code] Enter a bezáráshoz…" _'
+        )
+        command = ["bash", "-c", script, "bash", str(self.current_python()), str(editor.file_path)]
+        if not launch_in_terminal(command, self._work_dir_for(editor), external_terminal()):
+            self._flash("Nem sikerült külső terminált indítani", 5000)
+
+    def open_terminal(self):
+        work_dir = self.project_root or Path.home()
+        venv = venv_dir_of(self.current_python())
+        command = None
+        if venv is not None and (venv / "bin" / "activate").exists():
+            command = [
+                "bash",
+                "-c",
+                'source "$1"; exec "${SHELL:-bash}" -i',
+                "bash",
+                str(venv / "bin" / "activate"),
+            ]
+        if not launch_in_terminal(command, work_dir, external_terminal()):
+            self._flash("Nem sikerült külső terminált indítani", 5000)
+
+    def stop_running_script(self):
+        if self.terminal.running:
+            self.terminal.interrupt()  # Ctrl+C a terminálban futó programnak
+
+    def _update_stop_action(self):
+        self.stop_action.setEnabled(self.terminal.running)
+
+    def build_package(self):
+        """Futtatás → Csomag készítése a projektből (formátumválasztó + varázsló)."""
+        if self.project_root is None:
+            self._flash("Előbb nyiss meg egy projektmappát (Ctrl+O)")
+            return
+        if any(
+            isinstance(self.tabs.widget(i), CodeEditor) and self.tabs.widget(i).is_dirty
+            for i in range(self.tabs.count())
+        ) and not self._save_all_before_git():
+            return
+        from ui.packager.wizard import run_package_wizard  # lusta import: ritkán kell
+
+        run_package_wizard(self.project_root, self)
+
+    def open_settings(self):
+        SettingsDialog(
+            self,
+            on_appearance_changed=self._apply_appearance_everywhere,
+            on_reset_layout=self._reset_layout_everywhere,
+        ).exec()
+
+    @staticmethod
+    def _apply_appearance_everywhere():
+        """Téma és eszköztár azonnal, minden nyitott ablakban."""
+        apply_theme(QApplication.instance())
+        for window in _windows:
+            window.apply_toolbar_style()
+
+    @staticmethod
+    def _reset_layout_everywhere():
+        settings = _settings()
+        for key in ("layout/main_splitter", "layout/right_splitter"):
+            settings.remove(key)
+        for window in _windows:
+            window.main_splitter.setSizes(list(window.DEFAULT_MAIN_SIZES))
+            window.right_splitter.setSizes(list(window.DEFAULT_RIGHT_SIZES))
+        if _windows:
+            _windows[0]._flash("Panelméretek visszaállítva")
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.bottom_tabs.currentWidget() is self.terminal:
+            self._ensure_terminal()
+
+    def closeEvent(self, event):
+        # Bezárás előtt minden nem mentett fülre rákérdezünk
+        for i in range(self.tabs.count()):
+            if not self._confirm_discard(i):
+                event.ignore()
+                return
+        for i in range(self.tabs.count()):
+            editor = self.tabs.widget(i)
+            if isinstance(editor, CodeEditor):
+                editor.shutdown()
+        self._venv_watch.stop()
+        self.git.stop()
+        self.terminal.stop()
+        self._save_layout()
+        if self in _windows:
+            _windows.remove(self)
+        event.accept()

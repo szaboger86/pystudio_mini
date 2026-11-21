@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=PyStudio Mini
+GenericName=Python fejlesztőkörnyezet
+Comment=Saját fejlesztésű, könnyű Python IDE
+Exec=pystudio-mini %F
+Icon=pystudio-mini
+Terminal=false
+Categories=Development;IDE;
+MimeType=text/x-python;text/x-python3;
+Keywords=python;ide;editor;ruff;
+StartupNotify=true
+StartupWMClass=pystudio-mini

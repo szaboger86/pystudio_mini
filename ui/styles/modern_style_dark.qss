@@ -1,0 +1,12 @@
+/*
+ * Modern stílus – kézi finomhangolások sötét színmódhoz.
+ * A to_dark_qss() által előállított sötét QSS UTÁN töltődik be.
+ */
+
+/* A kék menüsor sötétben is maradjon jól látható */
+QMenuBar {
+    background-color: #1e3a6e;
+}
+QMenuBar::item:selected {
+    background-color: #2c5aa0;
+}

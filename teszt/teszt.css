@@ -1,0 +1,164 @@
+/* teszt.css – a teszt.html stíluslapja (CSS-változók, flex/grid, animáció, sötét mód) */
+
+:root {
+    --hatter: #f5f7fa;
+    --felulet: #ffffff;
+    --szoveg: #1f2328;
+    --halvany: #59636e;
+    --keret: #d1d9e0;
+    --kek: #2c5aa0;
+    --zold: #1e8e5a;
+    --narancs: #e67e22;
+    --kerekites: 10px;
+    --arnyek: 0 4px 14px rgba(0, 0, 0, 0.08);
+}
+
+/* A rendszer sötét módjára (KDE / böngésző beállítás) automatikusan vált */
+@media (prefers-color-scheme: dark) {
+    :root {
+        --hatter: #1d1f21;
+        --felulet: #26292c;
+        --szoveg: #e6e6e6;
+        --halvany: #a0a0a0;
+        --keret: #3a3d41;
+        --arnyek: 0 4px 14px rgba(0, 0, 0, 0.4);
+    }
+}
+
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    font-family: "Noto Sans", "Segoe UI", sans-serif;
+    background: var(--hatter);
+    color: var(--szoveg);
+    line-height: 1.55;
+    overflow-x: hidden; /* a lüktető kártya ne okozzon vízszintes görgetést */
+}
+
+main { max-width: 960px; margin: 0 auto; padding: 0 24px 40px; }
+
+/* ---------------------------------------------------------------- Fejléc */
+
+.fejlec {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 24px;
+    background: linear-gradient(135deg, var(--kek), #3daee9);
+    color: #ffffff;
+}
+.fejlec h1 { margin: 0; font-size: 28px; }
+.alcim { margin: 4px 0 0; opacity: 0.9; }
+.logo { width: 64px; height: 64px; }
+
+/* ------------------------------------------------------------------ Menü */
+
+.menu {
+    display: flex;
+    gap: 6px;
+    padding: 10px 24px;
+    background: var(--felulet);
+    border-bottom: 1px solid var(--keret);
+    position: sticky;
+    top: 0;
+}
+.menu a {
+    color: var(--kek);
+    text-decoration: none;
+    padding: 6px 12px;
+    border-radius: 6px;
+}
+.menu a:hover { background: rgba(44, 90, 160, 0.12); }
+
+h2 { margin-top: 32px; border-bottom: 1px solid var(--keret); padding-bottom: 6px; }
+
+/* --------------------------------------------------------------- Kártyák */
+
+.racs {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 16px;
+}
+.kartya {
+    background: var(--felulet);
+    border-radius: var(--kerekites);
+    box-shadow: var(--arnyek);
+    padding: 16px 18px;
+    border-top: 5px solid var(--kek);
+}
+.kartya h3 { margin-top: 0; }
+.kartya.zold { border-top-color: var(--zold); }
+.kartya.narancs { border-top-color: var(--narancs); }
+
+.pulzal { animation: pulzal 2.4s ease-in-out infinite; }
+@keyframes pulzal {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.03); }
+}
+
+code {
+    font-family: "JetBrains Mono", "Hack", monospace;
+    background: rgba(127, 127, 127, 0.15);
+    padding: 1px 5px;
+    border-radius: 4px;
+}
+
+/* -------------------------------------------------------------- Táblázat */
+
+table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--felulet);
+    border-radius: var(--kerekites);
+    overflow: hidden;
+    box-shadow: var(--arnyek);
+}
+th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--keret); }
+th { background: var(--kek); color: #ffffff; }
+tbody tr:hover { background: rgba(61, 174, 233, 0.08); }
+.ok { color: var(--zold); font-weight: bold; }
+.var { color: var(--narancs); }
+
+/* ----------------------------------------------------------------- Űrlap */
+
+.urlap {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 14px;
+    align-items: end;
+    background: var(--felulet);
+    padding: 18px;
+    border-radius: var(--kerekites);
+    box-shadow: var(--arnyek);
+}
+.urlap label { display: flex; flex-direction: column; gap: 4px; color: var(--halvany); }
+.urlap label.sor { flex-direction: row; align-items: center; gap: 8px; }
+input[type="text"], select {
+    padding: 7px 10px;
+    border: 2px solid var(--keret);
+    border-radius: 6px;
+    background: var(--hatter);
+    color: var(--szoveg);
+}
+input[type="text"]:focus, select:focus { outline: none; border-color: var(--kek); }
+
+button {
+    background: var(--kek);
+    color: #ffffff;
+    border: none;
+    border-radius: 6px;
+    padding: 8px 16px;
+    font-weight: 600;
+    cursor: pointer;
+}
+button:hover { filter: brightness(1.15); }
+
+a { color: var(--kek); }
+
+footer {
+    text-align: center;
+    color: var(--halvany);
+    padding: 20px;
+    border-top: 1px solid var(--keret);
+}

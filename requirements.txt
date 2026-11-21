@@ -1,0 +1,18 @@
+# PyStudio Mini – fejlesztői környezet (.venv)
+# Telepítés:  .venv/bin/pip install -r requirements.txt
+#
+# A .deb csomag NEM ezeket használja, hanem a Debian megfelelőiket
+# (packaging/deb/control.in): python3-pyside6.*, python3-pyte, python3-markdown.
+
+# Felület (Qt). A teljes PySide6 kell: a QtWebEngine (Markdown/HTML előnézet) az
+# Addons része; a QtSvg (ikonok) az Essentials része.
+PySide6==6.12.0
+
+# Beépített terminál (VT100/xterm emuláció)
+pyte==0.8.2
+
+# Markdown → HTML az előnézethez
+Markdown==3.11.3
+
+# Kódellenőrzés és formázás (a telepített változat a pipx-es Ruffot használja)
+ruff==0.17.6

@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>PyStudio Mini – előnézet teszt</title>
+    <!-- Külső stíluslap: a teszt.css mentése (Ctrl+S) után az előnézet magától frissül -->
+    <link rel="stylesheet" href="teszt.css">
+</head>
+<body>
+    <header class="fejlec">
+        <img class="logo" src="../icons/pystudio-mini.svg" alt="PyStudio Mini ikon">
+        <div>
+            <h1>Élő HTML-előnézet</h1>
+            <p class="alcim">Írj bele bármit a bal oldalon – jobbra azonnal látszik.</p>
+        </div>
+    </header>
+
+    <nav class="menu">
+        <a href="#kartyak">Kártyák</a>
+        <a href="#tablazat">Táblázat</a>
+        <a href="#urlap">Űrlap</a>
+        <a href="#js">JavaScript</a>
+    </nav>
+
+    <main>
+        <section id="kartyak">
+            <h2>Flex / grid elrendezés</h2>
+            <div class="racs">
+                <article class="kartya kek">
+                    <h3>Külső CSS</h3>
+                    <p>A színek, a lekerekítés és az árnyék a <code>teszt.css</code>-ből jön.</p>
+                </article>
+                <article class="kartya zold">
+                    <h3>CSS-változók</h3>
+                    <p>A <code>:root</code> változói vezérlik a színeket – sötét módban is.</p>
+                </article>
+                <article class="kartya narancs pulzal">
+                    <h3>Animáció</h3>
+                    <p>Ez a kártya finoman lüktet (<code>@keyframes</code>).</p>
+                </article>
+            </div>
+        </section>
+
+        <section id="tablazat">
+            <h2>Táblázat</h2>
+            <table>
+                <thead>
+                    <tr><th>Funkció</th><th>Állapot</th><th>Megjegyzés</th></tr>
+                </thead>
+                <tbody>
+                    <tr><td>HTML</td><td class="ok">✔ működik</td><td>QtWebEngine (Chromium)</td></tr>
+                    <tr><td>CSS</td><td class="ok">✔ működik</td><td>külső fájl, relatív úttal</td></tr>
+                    <tr><td>JavaScript</td><td id="js-allapot" class="var">… betöltés</td><td>lásd lent</td></tr>
+                    <tr><td>Kép</td><td class="ok">✔ működik</td><td><code>../icons/pystudio-mini.svg</code></td></tr>
+                </tbody>
+            </table>
+        </section>
+
+        <section id="urlap">
+            <h2>Űrlapelemek</h2>
+            <form class="urlap" onsubmit="return false">
+                <label>Név <input type="text" placeholder="pl. Gergely"></label>
+                <label>Téma
+                    <select><option>Breeze</option><option>Modern</option><option>Klasszikus</option></select>
+                </label>
+                <label class="sor"><input type="checkbox" checked> Sötét mód</label>
+                <label>Hangerő <input type="range" min="0" max="100" value="60"></label>
+                <button type="button">Gomb</button>
+            </form>
+        </section>
+
+        <section id="js">
+            <h2>JavaScript</h2>
+            <p>Kattints a gombra: <button id="szamlalo" type="button">0 kattintás</button></p>
+            <p>Az oldal betöltése óta eltelt idő: <strong id="ora">0</strong> másodperc.</p>
+        </section>
+
+        <section>
+            <h2>Linkek</h2>
+            <ul>
+                <li><a href="teszt.md">teszt.md</a> – helyi fájl: az IDE-ben nyílik meg</li>
+                <li><a href="https://doc.qt.io/qtforpython-6/">Qt for Python dokumentáció</a> – a böngészőben nyílik</li>
+            </ul>
+        </section>
+    </main>
+
+    <footer>PyStudio Mini – teszt oldal</footer>
+
+    <script>
+        // A táblázat JS-sora: ha ez lefut, a JavaScript működik
+        const allapot = document.getElementById("js-allapot");
+        allapot.textContent = "✔ működik";
+        allapot.className = "ok";
+
+        let kattintas = 0;
+        document.getElementById("szamlalo").addEventListener("click", (e) => {
+            kattintas += 1;
+            e.target.textContent = `${kattintas} kattintás`;
+        });
+
+        const kezdet = Date.now();
+        setInterval(() => {
+            document.getElementById("ora").textContent = Math.floor((Date.now() - kezdet) / 1000);
+        }, 1000);
+    </script>
+</body>
+</html>

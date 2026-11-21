@@ -1,0 +1,20 @@
+# Ebbe a fájlba kerülnek azok amiket nem akarunk commitolni vagy github-ra feltölteni:
+
+# venv
+/.venv
+/venv
+
+# Tömörített fájlok
+*.zip
+*.7zip
+*.tar.gz
+
+# Python gyorsítótár
+__pycache__/
+*.py[cod]
+
+# Ruff gyorsítótár
+/.ruff_cache
+
+# Build kimenet (.deb stb., a packaging/deb/build_deb.sh hozza létre)
+/build
