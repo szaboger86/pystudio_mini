@@ -11,6 +11,8 @@ Git-műveletek a Git panelhez – kizárólag HELYI műveletek (nincs push / fet
   - branch_path():    a dev → preview → main út (hány commit vár a következő szintre)
   - revert / restore_file / reset_to: visszaállítások; a reset előtt mindig
     mentő ág készül (mentes/<ág>-<időpont>), így semmi nem vész el
+  - merge_into_current / abort_merge: áthozás egy másik helyi ágból (git merge;
+    távoli tárolónál ez lenne a pull); az app_version.py a célág sajátja marad
   - switch / stash_and_switch / migrate_and_switch / force_switch: ágváltás
     nem commitolt változásokkal (VSCode: Stash & Checkout, Migrate Changes,
     Force Checkout); find_stash / stash_pop: a félretett munka visszahozása
@@ -83,6 +85,9 @@ def commit(root: Path, message: str, paths: list[str]) -> tuple[bool, str]:
     ok, out = run_git(root, "add", "-A", "--", *paths)
     if not ok:
         return False, out
+    if is_merging(root):
+        # Félbemaradt áthozás (merge) lezárása: a git itt nem enged részleges commitot
+        return run_git(root, "commit", "-m", message)
     return run_git(root, "commit", "-m", message, "--", *paths)
 
 
@@ -283,3 +288,67 @@ def migrate_and_switch(root: Path, current: str, branch: str) -> tuple[bool, str
 def force_switch(root: Path, current: str, branch: str) -> tuple[bool, str]:
     """Force Checkout – de semmi nem vész el: a változások egy "eldobva" stash-be kerülnek."""
     return stash_and_switch(root, current, branch, label=DISCARD_LABEL)
+
+
+# ------------------------------------------------------------------ áthozás (merge)
+#
+# Áthozás = git merge: a másik ág új commitjai bekerülnek az aktuális ágba.
+# (Távoli tárolónál a "pull" ugyanez: fetch + merge. A PyStudio csak helyben dolgozik.)
+# VSCode-ban: "Git: Merge Branch…".
+#
+# Az ág-identitás fájlja (app_version.py) a CÉLÁG saját változata marad – így a
+# dev → preview → main úton minden ág megtartja a nevét, verzióját, csatornáját.
+
+BRANCH_OWN_FILES = ("app_version.py",)
+
+
+def is_merging(root: Path) -> bool:
+    ok, out = run_git(root, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+    return ok and bool(out)
+
+
+def conflicted_files(root: Path) -> list[str]:
+    ok, out = run_git(root, "diff", "--name-only", "--diff-filter=U")
+    return out.splitlines() if ok and out else []
+
+
+def incoming_commits(root: Path, source: str) -> list[str]:
+    """A source ág azon commitjai (rövid formában), amik az aktuális ágon még nincsenek."""
+    ok, out = run_git(root, "log", "--format=%h  %s", f"HEAD..{source}")
+    return out.splitlines() if ok and out else []
+
+
+def _in_head(root: Path, path: str) -> bool:
+    return run_git(root, "cat-file", "-e", f"HEAD:{path}")[0]
+
+
+def merge_into_current(root: Path, source: str, target: str) -> tuple[str, str]:
+    """Áthozás: (állapot, üzenet). Állapot: "ok" | "uptodate" | "conflict" | "error".
+    Ütközésnél a merge félbe marad: a fájlokat rendbe kell tenni, majd Commit
+    (vagy abort_merge)."""
+    if changes(root):
+        return "error", ("Előbb commitold (vagy tedd félre) a nem commitolt változásokat – "
+                         "a git csak tiszta munkamappába hoz át.")
+    if not incoming_commits(root, source):
+        return "uptodate", f"Nincs mit áthozni: a(z) {target} ág már tartalmazza a(z) {source} ágat."
+
+    # --no-ff --no-commit: mindig merge commit lesz, és előtte még visszaállíthatjuk
+    # a célág saját fájljait
+    ok, out = run_git(root, "merge", "--no-ff", "--no-commit", source)
+    if not ok and not is_merging(root):
+        return "error", out
+
+    for path in BRANCH_OWN_FILES:
+        if _in_head(root, path):
+            run_git(root, "checkout", "HEAD", "--", path)  # ütközés esetén is a miénk
+
+    conflicts = conflicted_files(root)
+    if conflicts:
+        return "conflict", "\n".join(conflicts)
+    ok, out = run_git(root, "commit", "-m", f"Áthozás: {source} → {target}")
+    return ("ok", "") if ok else ("error", out)
+
+
+def abort_merge(root: Path) -> tuple[bool, str]:
+    """Félbemaradt áthozás megszakítása: minden visszaáll az áthozás előtti állapotra."""
+    return run_git(root, "merge", "--abort")

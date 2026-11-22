@@ -352,6 +352,14 @@ QLabel#gitSectionTitle {
     padding-top: 4px;
 }
 QLabel#gitBranchPath { padding: 2px 0px 4px 0px; }
+/* Áthozás (git merge) gomb: állandó vékony keret, rámutatva a szokásos kitöltés */
+QToolButton#gitMergeButton {
+    border: 1px solid #bbdefb;
+    border-radius: 6px;
+    padding: 4px 8px;
+}
+QToolButton#gitMergeButton:hover { background-color: #e3f2fd; }
+QToolButton#gitMergeButton:pressed { background-color: #bbdefb; }
 QPushButton#gitCommitButton {
     background-color: #2c5aa0;
     color: #ffffff;
