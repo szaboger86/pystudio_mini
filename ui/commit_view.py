@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.git_ops import FileChange
+from ui.settings import git_tab_width
 from ui.theme import color
 
 STATUS_NAMES = {
@@ -262,6 +263,9 @@ class ChangesDialog(QDialog):
             layout.addWidget(hint)
 
         self.tabs = QTabWidget()
+        # Beállítások → Megjelenés → Git nézet: széles (fele-fele) vagy keskeny fülek
+        self._wide_tabs = git_tab_width() == "wide"
+        self.tabs.tabBar().setExpanding(self._wide_tabs)
         layout.addWidget(self.tabs, 1)
 
         # --- Összesítés: a git saját kimenete; dupla klikk egy fájl sorára → összehasonlítás
@@ -307,6 +311,17 @@ class ChangesDialog(QDialog):
             self.side.show_message("Nincs változott fájl.")
         if start_on_compare:
             self.tabs.setCurrentIndex(1)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if not self._wide_tabs:
+            return
+        # A fülsáv a tartalmához méreteződik – a fülek szélességét az ablakhoz igazítjuk
+        bar = self.tabs.tabBar()
+        bar.setStyleSheet("QTabBar::tab { width: 100px; }")
+        extra = bar.tabRect(0).width() - 100  # a téma belső margója / kerete
+        width = max(120, self.tabs.width() // max(1, self.tabs.count()) - extra)
+        bar.setStyleSheet(f"QTabBar::tab {{ width: {width}px; }}")
 
     def _fit_to_window(self, parent: QWidget | None) -> None:
         """Induláskor a főablak ~90%-a: kényelmesen elfér a két oldal egymás mellett."""
