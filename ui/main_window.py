@@ -34,9 +34,9 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_NAME
-from ui import git_ops, session, view_prefs
+from ui import git_ops, local_history, session, view_prefs
 from ui.about_dialog import AboutDialog
-from ui.branch_switch_dialog import BranchSwitchDialog
+from ui.branch_switch_dialog import BranchSwitchDialog, NewBranchDialog
 from ui.color_scheme import themed_icon
 from ui.conflict_bar import ConflictBar
 from ui.desktop import open_path, show_in_folder
@@ -50,6 +50,7 @@ from ui.git import (
     run_git,
 )
 from ui.git_panel import GitPanel
+from ui.history_dialog import LocalHistoryDialog
 from ui.icons import icon as own_icon
 from ui.interpreter import (
     find_project_root,
@@ -144,6 +145,10 @@ class MiniIDE(QMainWindow):
         self.new_folder_action.setShortcut(QKeySequence("Ctrl+Shift+N"))
         self.new_folder_action.triggered.connect(lambda: self.new_folder())
 
+        self.history_action = QAction("Helyi előzmények…", self)
+        self.history_action.setShortcut(QKeySequence("Ctrl+Alt+H"))
+        self.history_action.setToolTip("Az aktuális fájl korábbi, mentett változatai (a gittől függetlenül)")
+        self.history_action.triggered.connect(lambda: self.show_local_history())
         self.save_as_action = QAction("Mentés másként…", self)
         self.save_as_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
         self.save_as_action.triggered.connect(self.save_as)
@@ -285,6 +290,18 @@ class MiniIDE(QMainWindow):
         self.tabs.currentChanged.connect(lambda _i: self._update_cursor_label())
         self.tabs.currentChanged.connect(lambda _i: self._update_preview_source())
         self.tabs.currentChanged.connect(lambda _i: self._update_conflict_bar())
+        self.tabs.currentChanged.connect(self._on_tab_switched)
+        self.tabs.tabBar().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tabs.tabBar().customContextMenuRequested.connect(self._tab_context_menu)
+        self._previous_editor: CodeEditor | None = None
+        # Automatikus mentés (Beállítások → Mentés) és vészmentés a nem mentett szövegről
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setSingleShot(True)
+        self._autosave_timer.timeout.connect(lambda: self._autosave_all("delay"))
+        self._backup_timer = QTimer(self)
+        self._backup_timer.setSingleShot(True)
+        self._backup_timer.setInterval(3000)
+        self._backup_timer.timeout.connect(self._write_backups)
 
         # Ütközéssáv a fülek fölött (áthozás közben, ütköző fájlnál)
         self.conflict_bar = ConflictBar()
@@ -385,6 +402,7 @@ class MiniIDE(QMainWindow):
         file_menu.addSeparator()
         file_menu.addAction(self.save_action)
         file_menu.addAction(self.save_as_action)
+        file_menu.addAction(self.history_action)
         file_menu.addSeparator()
         file_menu.addAction(self.settings_action)
         file_menu.addSeparator()
@@ -811,6 +829,7 @@ class MiniIDE(QMainWindow):
             lambda _modified, ed=editor: self._update_tab_title(ed)
         )
         editor.cursorPositionChanged.connect(self._update_cursor_label)
+        editor.textChanged.connect(self._on_editor_text_changed)
         editor.diagnostics_changed.connect(
             lambda items, ed=editor: self.problems.set_problems(
                 ed.file_path, items, self._location_label(ed.file_path)
@@ -873,10 +892,26 @@ class MiniIDE(QMainWindow):
         editor = self.tabs.currentWidget()
         if not isinstance(editor, CodeEditor):
             return False
+        return self.save_editor(editor)
+
+    def save_editor(self, editor: CodeEditor, source: str = "mentés") -> bool:
+        """Egy fül mentése; közben helyi előzmény-bejegyzés és a vészmentés törlése."""
         try:
             # Törölt fájl mentése: a mappája is eltűnhetett (pl. ágváltás után)
             editor.file_path.parent.mkdir(parents=True, exist_ok=True)
-            editor.file_path.write_text(editor.toPlainText(), encoding="utf-8")
+            text = editor.toPlainText()
+            # Ami előtte a lemezen volt (eredeti tartalom, git / külső program írta), az se
+            # vesszen el – a record() kihagyja, ha megegyezik a legutóbbi bejegyzéssel
+            if editor.file_path.is_file():
+                try:
+                    previous = editor.file_path.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    previous = None
+                if previous is not None and previous != text:
+                    local_history.record(editor.file_path, previous, "előző állapot a lemezen")
+            editor.file_path.write_text(text, encoding="utf-8")
+            local_history.record(editor.file_path, text, source)
+            local_history.remove_backup(editor.file_path)
             editor.is_dirty = False
             self._update_tab_title(editor)
             self.git.schedule()
@@ -979,6 +1014,8 @@ class MiniIDE(QMainWindow):
         except OSError as exc:
             QMessageBox.critical(self, "Mentési hiba", str(exc))
             return
+        local_history.record(target, editor.toPlainText(), "mentés másként")
+        local_history.remove_backup(editor.file_path)
         # Az eredeti fül bezárul (változatlanul), az új helyen nyílik meg – így a
         # kiemelés és az ellenőrzés is az új kiterjesztéshez igazodik
         editor.is_dirty = False
@@ -1159,9 +1196,12 @@ class MiniIDE(QMainWindow):
         if not self._confirm_discard(index):
             return
         editor = self.tabs.widget(index)
+        if editor is self._previous_editor:
+            self._previous_editor = None
         self.tabs.removeTab(index)
         # A removeTab nem törli a widgetet, ezt nekünk kell megtenni
         if isinstance(editor, CodeEditor):
+            local_history.remove_backup(editor.file_path)
             editor.shutdown()
             self.problems.remove_file(editor.file_path)
             if self.preview.current_editor() is editor:
@@ -1572,9 +1612,19 @@ class MiniIDE(QMainWindow):
             menu.addAction("    még nincs commit").setEnabled(False)
 
         menu.addSeparator()
-        new = menu.addAction("Új ág létrehozása innen…")
-        new.setToolTip(f"Új helyi ág a jelenlegi ({current or info.commit if info else ''}) állapotból")
+        new = menu.addAction("Új ág létrehozása…")
+        new.setToolTip(
+            f"Új helyi ág a jelenlegi ágból ({current or (info.commit if info else '')}), az "
+            "előzményeivel együtt (VSCode: Create Branch…)"
+        )
         new.triggered.connect(self.create_branch)
+        new_from = menu.addAction("Új ág innen…")
+        new_from.setToolTip(
+            "Új helyi ág egy választott ágból indítva – pl. javítás a main-ből, miközben a dev-en "
+            "vagy (VSCode: Create Branch From…)"
+        )
+        new_from.setEnabled(bool(branches))
+        new_from.triggered.connect(lambda: self.create_branch(choose_base=True))
         menu.addAction("Állapot frissítése").triggered.connect(self.git.refresh)
 
     def _add_branch_action(self, menu: QMenu, text: str, branch: str, current: str | None):
@@ -1749,18 +1799,31 @@ class MiniIDE(QMainWindow):
             return "a visszahozás ütközött"
         return "félretett változások visszahozva (git stash pop)"
 
-    def create_branch(self):
+    def create_branch(self, choose_base: bool = False):
+        """Új helyi ág – a jelenlegi ágból, vagy (choose_base) egy választott ágból.
+        Mindkét esetben az előzményekkel együtt ágazik le, és rögtön át is vált rá."""
         root = self.git.root
         if root is None:
             return
-        name, ok = QInputDialog.getText(
-            self,
-            "Új helyi ág",
-            "Az új ág neve (pl. dev, feature/uj-funkcio):\n"
-            "A jelenlegi állapotból jön létre, és rögtön át is vált rá.",
-        )
+        current = self.git.info.branch if self.git.info else None
+        base = None
+        if choose_base:
+            dialog = NewBranchDialog(self, local_branches(root), current)
+            if not dialog.exec():
+                return
+            name, base = dialog.name, dialog.base
+        else:
+            name, ok = QInputDialog.getText(
+                self,
+                "Új helyi ág",
+                f"Az új ág neve (pl. feature/uj-funkcio):\n"
+                f"A(z) {current or 'jelenlegi'} ágból jön létre, az előzményeivel együtt, "
+                "és rögtön át is vált rá.",
+            )
+            if not ok:
+                return
         name = name.strip()
-        if not ok or not name:
+        if not name:
             return
         if not is_valid_branch_name(root, name):
             QMessageBox.warning(self, "Érvénytelen név", f"Ez nem lehet ág neve: {name!r}")
@@ -1770,11 +1833,16 @@ class MiniIDE(QMainWindow):
             return
         if not self._save_all_before_git():
             return
-        ok, output = run_git(root, "switch", "-c", name)
+        ok, output = run_git(root, "switch", "-c", name, *([base] if base else []))
         if not ok:
-            QMessageBox.warning(self, "Nem sikerült", output)
+            QMessageBox.warning(
+                self, "Nem sikerült",
+                output + ("\n\nTipp: a nem commitolt változások ütköznek a kiinduló ággal – "
+                          "commitold vagy tedd félre (Pillanatkép) őket." if base else ""),
+            )
             return
-        self._after_branch_change(f"Új ág létrehozva és kiválasztva: {name}")
+        source = f" (innen: {base})" if base else ""
+        self._after_branch_change(f"Új ág létrehozva és kiválasztva: {name}{source}")
 
     def git_init(self):
         if self.project_root is None:
@@ -1834,6 +1902,8 @@ class MiniIDE(QMainWindow):
         # Ha visszatérsz az ablakba (pl. külső terminálból), frissül a git állapot
         if event.type() == QEvent.Type.ActivationChange:
             self.git.set_active(self.isActiveWindow())
+            if not self.isActiveWindow():
+                self._autosave_all("focus")
         super().changeEvent(event)
 
     # --------------------------------------------------------- Futtatás
@@ -2079,6 +2149,105 @@ class MiniIDE(QMainWindow):
         self.recent_menu.addSeparator()
         self.recent_menu.addAction("Lista törlése").triggered.connect(session.clear_recent_projects)
 
+    # ------------------------------------- Helyi előzmények, automatikus mentés
+
+    def show_local_history(self, editor: CodeEditor | None = None):
+        editor = editor or self.tabs.currentWidget()
+        if not isinstance(editor, CodeEditor):
+            self._flash("Nincs megnyitott fájl", 3000)
+            return
+        dialog = LocalHistoryDialog(self, editor)
+        if dialog.exec() and dialog.restored:
+            self._flash(f"Visszaállítva egy korábbi változatra: {editor.file_path.name} – "
+                        "mentéssel lesz végleges (Ctrl+Z: visszavonás)", 8000)
+
+    def _tab_context_menu(self, pos):
+        index = self.tabs.tabBar().tabAt(pos)
+        editor = self.tabs.widget(index)
+        if not isinstance(editor, CodeEditor):
+            return
+        menu = QMenu(self)
+        menu.addAction("Helyi előzmények…").triggered.connect(lambda: self.show_local_history(editor))
+        menu.addSeparator()
+        menu.addAction("Bezárás").triggered.connect(lambda: self._close_tab(self.tabs.indexOf(editor)))
+        menu.exec(self.tabs.tabBar().mapToGlobal(pos))
+
+    def _on_editor_text_changed(self):
+        self._backup_timer.start()
+        if local_history.autosave_mode() == "delay":
+            self._autosave_timer.start(local_history.autosave_delay() * 1000)
+
+    def _on_tab_switched(self, _index: int):
+        previous, self._previous_editor = self._previous_editor, self.tabs.currentWidget()
+        if (local_history.autosave_mode() == "focus" and isinstance(previous, CodeEditor)
+                and self.tabs.indexOf(previous) != -1):
+            self._autosave(previous)
+
+    def _autosave_all(self, mode: str):
+        if local_history.autosave_mode() != mode:
+            return
+        for i in range(self.tabs.count()):
+            editor = self.tabs.widget(i)
+            if isinstance(editor, CodeEditor):
+                self._autosave(editor)
+
+    def _autosave(self, editor: CodeEditor):
+        # Törölt / ezen az ágon nem létező fájlt nem hoz létre magától
+        if editor.is_dirty and not editor.file_missing and editor.file_path.exists():
+            self.save_editor(editor, "automatikus mentés")
+
+    def _write_backups(self):
+        """Vészmentés: a nem mentett szöveg a lemezre (összeomlás után visszahozható)."""
+        for i in range(self.tabs.count()):
+            editor = self.tabs.widget(i)
+            if isinstance(editor, CodeEditor):
+                if editor.is_dirty:
+                    local_history.write_backup(editor.file_path, editor.toPlainText())
+                else:
+                    local_history.remove_backup(editor.file_path)
+
+    @staticmethod
+    def offer_recovery(window: "MiniIDE") -> None:
+        """Induláskor: az előző futás összeomlás miatt elveszett, nem mentett szövegei."""
+        found = local_history.backups()
+        if not found:
+            return
+        names = "\n".join(
+            f"  • {b.path}   ({local_history.describe_time(b.time)})" for b in found
+        )
+        box = QMessageBox(window)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Nem mentett változások visszaállítása")
+        box.setText("A PyStudio legutóbb nem szabályosan állt le (összeomlás vagy kilövés). "
+                    f"Ezeknek a fájloknak a nem mentett szövege megmaradt:\n\n{names}")
+        box.setInformativeText(
+            "Visszaállítás: a fájlok megnyílnak a megmaradt szöveggel (* jelzi, hogy még nincs "
+            "mentve) – nézd át, és mentsd. Elvetés: a megmaradt szöveg törlődik, a fájlok a "
+            "lemezen lévő állapotukban maradnak."
+        )
+        restore = box.addButton("Visszaállítás", QMessageBox.ButtonRole.AcceptRole)
+        discard = box.addButton("Elvetés", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("Később", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(restore)
+        box.exec()
+        if box.clickedButton() is discard:
+            for backup in found:
+                backup.file.unlink(missing_ok=True)
+            return
+        if box.clickedButton() is not restore:
+            return
+        for backup in found:
+            if not backup.path.parent.is_dir():
+                continue
+            if not backup.path.exists():
+                backup.path.write_text("", encoding="utf-8")  # törölt fájl: üresen jön létre
+            owner = window.open_path(backup.path)
+            editor = owner.tabs.currentWidget()
+            if isinstance(editor, CodeEditor) and editor.file_path == backup.path.resolve():
+                local_history.record(backup.path, editor.toPlainText(), "összeomlás előtti lemezállapot")
+                editor.replace_text(backup.text)
+                editor.is_dirty = True
+
     def closeEvent(self, event):
         # Bezárás előtt minden nem mentett fülre rákérdezünk
         for i in range(self.tabs.count()):
@@ -2089,9 +2258,12 @@ class MiniIDE(QMainWindow):
         # (Fájl → Kilépésnél a quit_all már mindegyik ablakét elmentette)
         if not MiniIDE._quitting and _windows == [self]:
             session.save_session([self.session_state()])
+        self._backup_timer.stop()
+        self._autosave_timer.stop()
         for i in range(self.tabs.count()):
             editor = self.tabs.widget(i)
             if isinstance(editor, CodeEditor):
+                local_history.remove_backup(editor.file_path)
                 editor.shutdown()
         self._venv_watch.stop()
         self.git.stop()

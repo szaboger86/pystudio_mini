@@ -85,7 +85,8 @@ Csomagolás (.deb) – a Pénzügyi Napló mintájára:
   sudo apt install ./build/pystudio-mini.deb
 A csomag a RENDSZER PySide6-ját (python3-pyside6.*, Qt 6.8) és a python3-pyte-t
 használja; a fejlesztői .venv (pip-es PySide6) nem kerül bele. A Ruff nincs a Debian
-tárolókban: ha telepítve van (pl. pipx install ruff), a program automatikusan megtalálja.
+tárolókban, ezért a build a gépen talált Ruff binárist a csomagba teszi (/usr/lib/pystudio-mini/ruff;
+a csomag ettől amd64 lesz). Ha a gépen is van Ruff (pl. pipx install ruff), a program azt használja.
 Wayland-ikon: telepítve a .desktop fájlból (setDesktopFileName), fejlesztés közben
 a setWindowIcon-ból (xdg-toplevel-icon protokoll, KWin 6.2+).
 

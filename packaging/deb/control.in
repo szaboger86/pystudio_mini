@@ -2,7 +2,7 @@ Package: pystudio-mini
 Version: @VERSION@
 Section: devel
 Priority: optional
-Architecture: all
+Architecture: @ARCH@
 Maintainer: Gergely Szabó <szabogergely26@gmail.com>
 Depends: python3 (>= 3.11), python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtwidgets, python3-pyside6.qtsvg, python3-pyte, python3-markdown
 Recommends: git, konsole | x-terminal-emulator, fonts-jetbrains-mono | fonts-hack,
@@ -13,5 +13,6 @@ Description: PyStudio Mini
  beépített terminál, helyi git-ágak kezelése, Markdown/HTML élő előnézet,
  Breeze-szerű témák.
  .
- A Ruff nincs a Debian tárolókban; ha telepítve van (pl. pipx install ruff),
- a program automatikusan használja.
+ A Ruff nincs a Debian tárolókban, ezért a bináris a csomag része
+ (/usr/lib/pystudio-mini/ruff). Ha a gépen is telepítve van (pl. pipx install
+ ruff), a program azt részesíti előnyben.
