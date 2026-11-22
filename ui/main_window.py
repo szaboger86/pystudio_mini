@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 from app_version import APP_NAME
 from ui import git_ops, view_prefs
 from ui.about_dialog import AboutDialog
+from ui.branch_switch_dialog import BranchSwitchDialog
 from ui.color_scheme import themed_icon
 from ui.desktop import open_path, show_in_folder
 from ui.editor import CodeEditor
@@ -1487,55 +1488,50 @@ class MiniIDE(QMainWindow):
     ) -> tuple[bool, str, str]:
         """Kérdés: mi legyen a nem commitolt változásokkal? (siker, üzenet, állapotsor-szöveg).
         Mégse esetén (False, "", "")."""
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle("Nem commitolt változások")
         if conflict:
-            box.setText(
-                f"A(z) {current} ágon {dirty} nem commitolt változás van, és ezek ütköznének "
-                f"a(z) {branch} ág fájljaival – ezért a git nem vált át magától."
+            text = (
+                f"A(z) <b>{current}</b> ágon {dirty} nem commitolt változás van, és ezek "
+                f"ütköznének a(z) <b>{branch}</b> ág fájljaival – ezért a git nem vált át magától."
             )
-            box.setDetailedText(conflict)
         else:
-            box.setText(
-                f"A(z) {current} ágon {dirty} nem commitolt változás van. "
-                f"Mi legyen velük, ha átváltasz erre: {branch}?"
+            text = (
+                f"A(z) <b>{current}</b> ágon {dirty} nem commitolt változás van. "
+                f"Mi legyen velük, ha átváltasz erre: <b>{branch}</b>?"
             )
-        info = []
-        carry = None
+        options = []
         if not conflict:
-            carry = box.addButton("Viszem magammal (git switch)", QMessageBox.ButtonRole.AcceptRole)
-            info.append("<b>Viszem magammal (git switch)</b>: a git alapviselkedése – a "
-                        "változások az új ágon folytatódnak.")
-        stash = box.addButton("Félretétel és váltás (Stash & Checkout)", QMessageBox.ButtonRole.AcceptRole)
-        migrate = box.addButton("Változások átvitele (Migrate Changes)", QMessageBox.ButtonRole.AcceptRole)
-        force = box.addButton("Eldobás és váltás (Force Checkout)", QMessageBox.ButtonRole.DestructiveRole)
-        box.addButton("Mégse", QMessageBox.ButtonRole.RejectRole)
-        info += [
-            (f"<b>Félretétel és váltás (Stash & Checkout)</b>: a változások a félretevő "
-            f"tárolóba (git stash) kerülnek; ha visszajössz a(z) {current} ágra, visszakapod őket."),
-            ("<b>Változások átvitele (Migrate Changes)</b>: félreteszi, átvált, és az új ágon "
-            "visszarakja (git stash → switch → stash pop)."),
-            ("<b>Eldobás és váltás (Force Checkout)</b>: a változások eltűnnek a munkamappából "
-            "(biztonságból egy „eldobva” stash-be kerülnek)."),
+            options.append((
+                "carry", "Viszem magammal (git switch)",
+                "A git alapviselkedése: a változások az új ágon folytatódnak.",
+            ))
+        options += [
+            ("stash", "Félretétel és váltás (Stash & Checkout)",
+             (f"A változások a félretevő tárolóba (git stash) kerülnek; ha visszajössz "
+             f"a(z) {current} ágra, visszakapod őket.")),
+            ("migrate", "Változások átvitele (Migrate Changes)",
+             "Félreteszi, átvált, és az új ágon visszarakja (git stash → switch → stash pop)."),
+            ("force", "Eldobás és váltás (Force Checkout)",
+             ("A változások eltűnnek a munkamappából (biztonságból egy „eldobva” stash-be "
+             "kerülnek).")),
         ]
-        box.setInformativeText("<br><br>".join(info))
-        box.setDefaultButton(carry or stash)
-        box.exec()
-        chosen = box.clickedButton()
+        dialog = BranchSwitchDialog(
+            self, text, options, default_key="stash" if conflict else "carry", details=conflict
+        )
+        dialog.exec()
+        chosen = dialog.choice
 
-        if chosen is carry:
+        if chosen == "carry":
             ok, out = git_ops.switch(root, branch)
             if not ok:  # mégis ütközik: kérdezzünk újra, már az ütközés ismeretében
                 return self._switch_with_choice(root, current, branch, dirty, conflict=out)
             return True, "", f"{dirty} változás átjött a(z) {current} ágról (git switch)"
-        if chosen is stash:
+        if chosen == "stash":
             ok, out = git_ops.stash_and_switch(root, current, branch)
             return ok, out, f"{dirty} változás félretéve a(z) {current} ághoz (git stash)"
-        if chosen is migrate:
+        if chosen == "migrate":
             ok, out = git_ops.migrate_and_switch(root, current, branch)
             return ok, out, f"{dirty} változás átvive (Migrate Changes)"
-        if chosen is force:
+        if chosen == "force":
             sure = QMessageBox.warning(
                 self, "Eldobás és váltás (Force Checkout)",
                 f"A(z) {dirty} nem commitolt változás eltűnik a munkamappából.\n\n"
