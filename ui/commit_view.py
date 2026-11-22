@@ -23,6 +23,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QFont,
     QSyntaxHighlighter,
@@ -45,7 +46,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.git_ops import FileChange
-from ui.settings import git_tab_width
+from ui.settings import diff_layout, git_tab_width
 from ui.theme import color
 
 STATUS_NAMES = {
@@ -127,12 +128,17 @@ class SideBySide(QWidget):
             top.addWidget(button)
         layout.addLayout(top)
 
-        panes = QHBoxLayout()
-        panes.setSpacing(6)
+        # Beállítások → Megjelenés → Git nézet: egymás mellett (alap) vagy egymás alatt;
+        # a két rész közti elválasztó húzható
+        stacked = diff_layout() == "stacked"
+        panes = QSplitter(Qt.Orientation.Vertical if stacked else Qt.Orientation.Horizontal)
+        panes.setChildrenCollapsible(False)
         self.left_label, self.right_label = QLabel(), QLabel()
         self.left, self.right = QPlainTextEdit(), QPlainTextEdit()
         for label, view in ((self.left_label, self.left), (self.right_label, self.right)):
-            column = QVBoxLayout()
+            holder = QWidget()
+            column = QVBoxLayout(holder)
+            column.setContentsMargins(0, 0, 0, 0)
             column.setSpacing(2)
             label.setStyleSheet("font-weight: bold;")
             column.addWidget(label)
@@ -144,8 +150,9 @@ class SideBySide(QWidget):
                 f"color: {color('editor-foreground').name()}; }}"
             )
             column.addWidget(view)
-            panes.addLayout(column, 1)
-        layout.addLayout(panes, 1)
+            panes.addWidget(holder)
+        panes.setSizes([1, 1])
+        layout.addWidget(panes, 1)
 
         # Együtt görgetés (függőlegesen és vízszintesen is)
         for a, b in ((self.left, self.right), (self.right, self.left)):
@@ -178,7 +185,10 @@ class SideBySide(QWidget):
         self.right.setPlainText("\n".join(line(r[2], r[3]) for r in rows))
 
         removed_bg, added_bg = _blend("diag-error", 0.22), _blend("ansi-green", 0.22)
-        pad_bg = color("gutter-background")
+        # A másik oldalon nem létező sorok helye: ferdén csíkozott (mint a VSCode-ban)
+        stripe = QColor(color("gutter-foreground"))
+        stripe.setAlpha(70)
+        pad_bg = QBrush(stripe, Qt.BrushStyle.BDiagPattern)
         self._change_rows = []
         added = removed = 0
         previous = "equal"
@@ -210,7 +220,7 @@ class SideBySide(QWidget):
         return added, removed
 
     @staticmethod
-    def _paint(view: QPlainTextEdit, row: int, background: QColor) -> None:
+    def _paint(view: QPlainTextEdit, row: int, background: QColor | QBrush) -> None:
         block = view.document().findBlockByNumber(row)
         cursor = QTextCursor(block)
         fmt = QTextBlockFormat()
