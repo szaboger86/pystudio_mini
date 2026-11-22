@@ -36,7 +36,10 @@ def main():
     apply_theme(app)
 
     window = MiniIDE()
-    # Parancssori argumentumok: mappa → projekt, fájl → megnyitás (szükség esetén új ablakban)
+    # Parancssori argumentumok: mappa → projekt, fájl → megnyitás (szükség esetén új ablakban);
+    # nélkülük a legutóbbi munkamenet jön vissza (Beállítások → Általános → Indításkor)
+    if len(app.arguments()) == 1:
+        MiniIDE.restore_session(window)
     for arg in app.arguments()[1:]:
         path = Path(arg)
         if path.is_dir():

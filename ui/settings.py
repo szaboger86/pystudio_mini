@@ -6,7 +6,7 @@ Alkalmazásbeállítások (QSettings) és a Beállítások ablak.
 
 Felépítés (a Pénzügyi Napló Beállítások ablakának mintájára):
 - Bal oldalon kategóriagombok (Általános, Megjelenés, Futtatás, Git).
-- A Megjelenés oldal fülekre oszlik: Általános / Színek / Git nézet.
+- A Megjelenés oldal fülekre oszlik: Általános / Színek / Szerkesztő / Git nézet.
 - Jobb oldalon QStackedWidget mutatja az aktuális beállítási oldalt:
   oldalcím, rövid leírás, szakaszcímek.
 - A változások azonnal érvényesek; az ablak alján csak „Bezárás” gomb van.
@@ -19,6 +19,7 @@ from collections.abc import Callable
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QDialog,
     QFrame,
@@ -35,7 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_ID
-from ui import fonts
+from ui import fonts, session, view_prefs
 from ui.terminal import available_terminals
 from ui.theme import (
     COLOR_SCHEMES,
@@ -82,6 +83,15 @@ TAB_WIDTHS = {
 }
 DEFAULT_TAB_WIDTH = "wide"
 
+# Git nézet – az Összehasonlítás fül elrendezése
+DIFF_LAYOUTS = {
+    "side": ("Egymás mellett – bal: előtte, jobb: utána (alapértelmezett)",
+             "Mint a VSCode összehasonlító nézete; széles ablakban kényelmes."),
+    "stacked": ("Egymás alatt – felül: előtte, alul: utána",
+                "Hosszú sorokhoz jobb: mindkét változat teljes szélességben látszik."),
+}
+DEFAULT_DIFF_LAYOUT = "side"
+
 
 def app_settings() -> QSettings:
     return QSettings(APP_ID, APP_ID)
@@ -100,6 +110,11 @@ def external_terminal() -> str | None:
 def branch_switch_mode() -> str:
     mode = app_settings().value("git/switch_mode", DEFAULT_SWITCH_MODE)
     return mode if mode in SWITCH_MODES else DEFAULT_SWITCH_MODE
+
+
+def diff_layout() -> str:
+    value = str(app_settings().value("git/diff_layout", DEFAULT_DIFF_LAYOUT))
+    return value if value in DIFF_LAYOUTS else DEFAULT_DIFF_LAYOUT
 
 
 def git_tab_width() -> str:
@@ -289,6 +304,23 @@ class SettingsDialog(QDialog):
         layout.addWidget(self._create_page_title("Általános"))
         layout.addWidget(self._create_description_label("Az alkalmazás általános beállításai."))
 
+        layout.addWidget(self._create_section_title("Indításkor"))
+        layout.addWidget(
+            self._create_description_label(
+                "Mi nyíljon meg, ha a PyStudio-t mappa / fájl megadása nélkül indítod. Az utolsó "
+                "ablak bezárásakor annak az állapota marad meg; a Fájl → Kilépés (Ctrl+Q) minden "
+                "nyitott ablakot megjegyez. A nem mentett szöveg nem kerül bele – bezáráskor "
+                "a program rákérdez a mentésre."
+            )
+        )
+        modes = {key: label for key, (label, _hint) in session.STARTUP_MODES.items()}
+        radios = self._radio_group(page, modes, session.startup_mode(), session.set_startup_mode)
+        for radio, (_label, hint) in zip(radios, session.STARTUP_MODES.values(), strict=True):
+            layout.addWidget(radio)
+            note = self._create_description_label(hint)
+            note.setContentsMargins(26, 0, 0, 4)
+            layout.addWidget(note)
+
         layout.addWidget(self._create_section_title("Ablakelrendezés"))
         layout.addWidget(
             self._create_description_label(
@@ -325,6 +357,7 @@ class SettingsDialog(QDialog):
         for title, builder in (
             ("Általános", self._build_appearance_general),
             ("Színek", self._build_appearance_colors),
+            ("Szerkesztő", self._build_appearance_editor),
             ("Git nézet", self._build_appearance_git),
         ):
             tab, tab_layout = self._new_page()
@@ -382,6 +415,36 @@ class SettingsDialog(QDialog):
         ):
             layout.addWidget(radio)
 
+    def _build_appearance_editor(self, page: QWidget, layout: QVBoxLayout) -> None:
+        layout.addWidget(self._create_section_title("Láthatatlan karakterek – szóközök, tabulátorok"))
+        layout.addWidget(
+            self._create_description_label(
+                "Szóköz: ·   tabulátor: →. Gyorsan váltható a Nézet → Láthatatlan karakterek menüben is."
+            )
+        )
+        modes = {key: label for key, (label, _hint) in view_prefs.WHITESPACE_MODES.items()}
+        radios = self._radio_group(page, modes, view_prefs.whitespace_mode(), view_prefs.set_whitespace_mode)
+        for radio, (_label, hint) in zip(radios, view_prefs.WHITESPACE_MODES.values(), strict=True):
+            layout.addWidget(radio)
+            note = self._create_description_label(hint)
+            note.setContentsMargins(26, 0, 0, 4)
+            layout.addWidget(note)
+
+        layout.addWidget(self._create_section_title("Gyanús Unicode-karakterek"))
+        unicode_box = QCheckBox("Kiemelés piros kerettel (alapértelmezett: be)")
+        unicode_box.setChecked(view_prefs.unicode_highlight())
+        unicode_box.toggled.connect(view_prefs.set_unicode_highlight)
+        layout.addWidget(unicode_box)
+        layout.addWidget(
+            self._create_description_label(
+                "Szóköznek álcázott vagy teljesen láthatatlan karakterek: nem törhető szóköz (NBSP), "
+                "nulla szélességű szóköz, BOM, írásirány-vezérlők… Weboldalról, PDF-ből, chatből "
+                "bemásolt kódban bújnak meg, és SyntaxError-t vagy „megmagyarázhatatlan” hibát "
+                "okoznak. Rámutatva a tipp megmondja, melyik karakter az; javítás: "
+                "Kód → Láthatatlan karakterek javítása."
+            )
+        )
+
     def _build_appearance_git(self, page: QWidget, layout: QVBoxLayout) -> None:
         layout.addWidget(self._create_section_title("Commit megtekintése – fülek"))
         layout.addWidget(
@@ -395,6 +458,23 @@ class SettingsDialog(QDialog):
             lambda key: self._set("git/tab_width", key, appearance=False),
         )
         for radio, (_label, hint) in zip(radios, TAB_WIDTHS.values(), strict=True):
+            layout.addWidget(radio)
+            note = self._create_description_label(hint)
+            note.setContentsMargins(26, 0, 0, 4)
+            layout.addWidget(note)
+
+        layout.addWidget(self._create_section_title("Összehasonlítás – elrendezés"))
+        layout.addWidget(
+            self._create_description_label(
+                "Az Összehasonlítás fülön az előtte / utána változat helye. A kettő közti "
+                "elválasztó mindkét esetben húzható. A következő megnyitáskor érvényes."
+            )
+        )
+        radios = self._radio_group(
+            page, DIFF_LAYOUTS, diff_layout(),
+            lambda key: self._set("git/diff_layout", key, appearance=False),
+        )
+        for radio, (_label, hint) in zip(radios, DIFF_LAYOUTS.values(), strict=True):
             layout.addWidget(radio)
             note = self._create_description_label(hint)
             note.setContentsMargins(26, 0, 0, 4)
