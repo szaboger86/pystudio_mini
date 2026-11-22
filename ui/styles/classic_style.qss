@@ -1,0 +1,101 @@
+/*
+ * PyStudio Mini – Klasszikus stílus
+ * Szinte natív Fusion megjelenés: csak a legszükségesebb kiegészítések.
+ *
+ * Sötét színmódban a program a Fusion sötét palettáját használja; a kézi
+ * finomhangolások a classic_style_dark.qss fájlba kerülhetnek.
+ * Helyőrzők: {{ARROW_DOWN}}, {{ARROW_UP}}, {{CLOSE}}, {{CLOSE_HOVER}}
+ */
+
+QStatusBar::item { border: none; }
+QStatusBar QToolButton { padding: 1px 6px; }
+QToolButton::menu-indicator { image: none; width: 0px; }
+
+/* nagyobb térköz a gombcsoportok között */
+QToolBar::separator { width: 1px; background-color: #b8b8b8; margin: 4px 16px; }
+
+QTabBar::close-button {
+    image: url("{{CLOSE}}");
+    subcontrol-position: right;
+    margin: 2px;
+}
+QTabBar::close-button:hover { image: url("{{CLOSE_HOVER}}"); }
+
+/* ------------------------------------------------- Beállítások / Névjegy */
+
+#settingsSidebar, #settingsContent { border: 1px solid #b8b8b8; }
+QPushButton#settingsCategoryButton { text-align: left; padding: 6px 10px; }
+#settingsPageTitle { font-size: 20px; font-weight: bold; }
+#settingsSectionTitle { font-size: 14px; font-weight: bold; margin-top: 8px; }
+#settingsFieldLabel { font-weight: bold; }
+QScrollArea#settingsPageScroll, QWidget#settingsPageViewport {
+    background: transparent;
+    border: none;
+}
+
+/* ------------------------------------------------------------ Rádiógombok */
+
+QRadioButton { spacing: 8px; }
+QRadioButton::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid #a0a5aa;
+    border-radius: 8px;
+    background-color: #ffffff;
+}
+QRadioButton::indicator:hover { border-color: #3daee9; }
+QRadioButton::indicator:checked {
+    border: 5px solid #3daee9;
+    width: 6px;
+    height: 6px;
+    background-color: #ffffff;
+}
+
+/* ------------------------------------------------------- Projektfa fejléce */
+
+#projectTreeHeader {
+    background-color: transparent;
+    border-bottom: 1px solid #b8b8b8;
+}
+#projectTreeTitle {
+    font-weight: bold;
+    color: palette(window-text);
+    padding: 2px 0px;
+}
+#projectTreePlaceholder { color: palette(mid); padding: 12px; }
+
+/* -------------------------------------------------------------- Varázslók */
+
+QLabel#wizardErrorLabel { color: #c0392b; font-weight: bold; }
+QLabel#wizardSuccessLabel { color: #1e8e5a; font-weight: bold; }
+QLabel#wizardWarningLabel {
+    color: #9a5b00;
+    background-color: #fff4e5;
+    border: 1px solid #9a5b00;
+    border-radius: 4px;
+    padding: 6px 8px;
+}
+
+/* ----------------------------------------------- Oldalsáv ikonsora + Git panel */
+
+#activityBar {
+    background-color: #e0e0e0;
+    border-right: 1px solid #b8b8b8;
+}
+QToolButton#activityButton {
+    border: none;
+    border-left: 3px solid transparent;
+    border-radius: 0px;
+    padding: 4px;
+}
+QToolButton#activityButton:hover { background-color: rgba(0, 0, 0, 0.06); }
+QToolButton#activityButton:checked {
+    border-left: 3px solid #308cc6;
+    background-color: rgba(0, 0, 0, 0.06);
+}
+QLabel#gitSectionTitle {
+    font-weight: bold;
+    color: #202020;
+    padding-top: 4px;
+}
+QLabel#gitBranchPath { padding: 2px 0px 4px 0px; }

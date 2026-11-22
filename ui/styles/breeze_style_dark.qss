@@ -1,0 +1,22 @@
+/*
+ * Breeze stílus – kézi finomhangolások sötét színmódhoz.
+ * A to_dark_qss() által előállított sötét QSS UTÁN töltődik be, így ezek
+ * a szabályok felülírják az automatikusan átszámolt színeket.
+ */
+
+/* A kiemelőszín sötétben is a Breeze kékje maradjon */
+QMenu::item:selected,
+QTreeView::item:selected {
+    background-color: #3daee9;
+    color: #fcfcfc;
+}
+QTabBar::tab:selected {
+    border-bottom: 2px solid #3daee9;
+}
+
+QPushButton#settingsCategoryButton:checked {
+    background-color: #3daee9;
+    color: #fcfcfc;
+    border-color: #3daee9;
+}
+#settingsSectionTitle { color: #3daee9; }

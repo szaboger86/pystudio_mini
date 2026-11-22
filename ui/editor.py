@@ -1,0 +1,357 @@
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetrics,
+    QPainter,
+    QTextCharFormat,
+    QTextCursor,
+    QTextFormat,
+)
+from PySide6.QtWidgets import QPlainTextEdit, QTextEdit, QToolTip, QWidget
+
+from ui import view_prefs
+from ui.checks import python_check
+from ui.fonts import editor_font
+from ui.highlighter import PythonHighlighter
+from ui.linter import RuffLinter, is_error
+from ui.theme import color, theme_signals
+
+# Teljesítmény: ennél több aláhúzást nem rajzolunk (a Problémák panel mindet listázza)
+MAX_UNDERLINES = 500
+
+
+class LineNumberArea(QWidget):
+    def __init__(self, editor):
+        super().__init__(editor)
+        self.editor = editor
+
+    def sizeHint(self):
+        return QSize(self.editor.line_number_area_width(), 0)
+
+    def paintEvent(self, event):
+        self.editor.line_number_area_paint_event(event)
+
+
+SOURCE_LABELS = {"python": "Python", "ruff": "Ruff"}
+
+
+class CodeEditor(QPlainTextEdit):
+    # Az összes forrás (Python + Ruff) legutóbbi eredménye a Problémák panelnek;
+    # minden elemben "source" mező jelzi, honnan jött
+    diagnostics_changed = Signal(list)
+
+    def __init__(self, file_path: Path, parent=None):
+        super().__init__(parent)
+        self.file_path = file_path
+        self._diag_ranges = []
+        self._last_diagnostics: list | None = None
+        self._sources: dict[str, list] = {"python": [], "ruff": []}
+        # ErrorLens: (sor eleji kurzor, üzenet, hiba-e) – a kurzor követi a szerkesztést
+        self._lens: list[tuple[QTextCursor, str, bool]] = []
+        self.linter: RuffLinter | None = None
+
+        self._apply_font()
+
+        # A háttér- és betűszín a style.qss-ből jön (CodeEditor szelektor)
+
+        self.line_number_area = LineNumberArea(self)
+        self.blockCountChanged.connect(self.update_line_number_area_width)
+        self.updateRequest.connect(self.update_line_number_area)
+
+        self.update_line_number_area_width(0)
+        theme_signals.changed.connect(self._on_theme_changed)
+
+        if self.file_path.suffix == ".py":
+            self.highlighter = PythonHighlighter(self.document())
+            self.linter = RuffLinter(self)
+            self.linter.results_ready.connect(lambda items: self.set_source_diagnostics("ruff", items))
+            self.textChanged.connect(self.linter.schedule)
+
+            # A Python saját ellenőrzése (compile) – gépelési szünetben, helyben fut
+            self._python_timer = QTimer(self)
+            self._python_timer.setSingleShot(True)
+            self._python_timer.setInterval(500)
+            self._python_timer.timeout.connect(self._run_python_check)
+            self.textChanged.connect(self._python_timer.start)
+
+    def _run_python_check(self):
+        self.set_source_diagnostics("python", python_check(self.toPlainText(), str(self.file_path)))
+
+    def set_source_diagnostics(self, source: str, items: list):
+        """Egy forrás (python / ruff) új eredménye; a megjelenítés az összesítettből készül."""
+        self._sources[source] = items
+        self.set_diagnostics(self._sources["python"] + self._sources["ruff"])
+
+    def set_ruff_enabled(self, enabled: bool):
+        """Nézet → Ruff-ellenőrzés kapcsoló."""
+        if self.linter is None:
+            return
+        if enabled:
+            self.linter.schedule()
+            self.linter.run()
+        else:
+            self.linter.stop()
+            self.set_source_diagnostics("ruff", [])
+
+    def refresh_error_lens(self):
+        """Nézet → ErrorLens kapcsoló: a sorhátterek és üzenetek újrarajzolása."""
+        items, self._last_diagnostics = self._last_diagnostics, None
+        if items is not None:
+            self.set_diagnostics(items)
+        self.viewport().update()
+
+    @property
+    def is_dirty(self) -> bool:
+        # A dokumentum saját "módosítva" jelzője: visszavonás után is helyes marad
+        return self.document().isModified()
+
+    @is_dirty.setter
+    def is_dirty(self, value: bool):
+        self.document().setModified(value)
+
+    def shutdown(self):
+        """Fül bezárása előtt leállítja a háttérfolyamatokat."""
+        if self.linter is not None:
+            self.linter.stop()
+
+    def _diag_position(self, location) -> int:
+        block = self.document().findBlockByNumber(location["row"] - 1)
+        if not block.isValid():
+            return self.document().characterCount() - 1
+        return block.position() + min(location["column"] - 1, block.length() - 1)
+
+    def _apply_font(self):
+        """Betűtípus a Beállításokból (ui/fonts.py); a tabulátor 4 szóköz széles."""
+        self.setFont(editor_font())
+        self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * 4)
+
+    def _on_theme_changed(self):
+        # A betűtípus és a méret is változhatott
+        self._apply_font()
+        self.update_line_number_area_width(0)
+        # Az aláhúzások színe a palettából jön: újraépítjük őket
+        items, self._last_diagnostics = self._last_diagnostics, None
+        if items is not None:
+            self.set_diagnostics(items)
+        self.line_number_area.update()
+        self.viewport().update()
+
+    def set_diagnostics(self, items):
+        # Ha a Ruff ugyanazt adta, mint legutóbb, nincs mit újrarajzolni
+        if items == self._last_diagnostics:
+            return
+        self._last_diagnostics = items
+        selections = []
+        self._diag_ranges = []
+        self._lens = []
+        lens_lines: dict[int, tuple[QTextCursor, str, bool]] = {}
+
+        # Hibák (szintaxis) előre, hogy a korlát esetén is biztosan látsszanak
+        ordered = sorted(items, key=lambda d: not is_error(d))[:MAX_UNDERLINES]
+        for item in ordered:
+            start = self._diag_position(item["location"])
+            end = self._diag_position(item["end_location"])
+            # Több soron átnyúló találatnál (pl. egy egész függvény) csak az első
+            # sort húzzuk alá – a hullámvonal sok soron át olvashatatlanná teszi a kódot
+            first_line_end = self.document().findBlock(start)
+            end = min(end, first_line_end.position() + first_line_end.length() - 1)
+            code = item.get("code")
+
+            cursor = QTextCursor(self.document())
+            cursor.setPosition(start)
+            cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+
+            fmt = QTextCharFormat()
+            fmt.setUnderlineStyle(QTextCharFormat.UnderlineStyle.WaveUnderline)
+            fmt.setUnderlineColor(color("underline-error" if is_error(item) else "underline-warning"))
+
+            selection = QTextEdit.ExtraSelection()
+            selection.cursor = cursor
+            selection.format = fmt
+            selections.append(selection)
+
+            label = SOURCE_LABELS.get(item.get("source", ""), "")
+            message = f"{code}: {item['message']}" if code else item["message"]
+            self._diag_ranges.append((start, end, f"{label} – {message}" if label else message))
+
+            # ErrorLens: soronként egy üzenet, a hiba megelőzi a figyelmeztetést
+            block_number = self.document().findBlock(start).blockNumber()
+            known = lens_lines.get(block_number)
+            if known is None or (is_error(item) and not known[2]):
+                line_cursor = QTextCursor(self.document().findBlock(start))
+                lens_lines[block_number] = (line_cursor, message, is_error(item))
+
+        if view_prefs.enabled(view_prefs.ERROR_LENS):
+            self._lens = list(lens_lines.values())
+            for line_cursor, _message, error in self._lens:
+                # Halvány, teljes szélességű sorháttér – a szöveg MÖGÉ rajzolódik
+                background = QColor(color("underline-error" if error else "underline-warning"))
+                background.setAlpha(30)
+                fmt = QTextCharFormat()
+                fmt.setBackground(background)
+                fmt.setProperty(QTextFormat.Property.FullWidthSelection, True)
+                selection = QTextEdit.ExtraSelection()
+                selection.cursor = QTextCursor(line_cursor)
+                selection.format = fmt
+                selections.insert(0, selection)
+
+        self.setExtraSelections(selections)
+        self.viewport().update()
+        self.diagnostics_changed.emit(items)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._lens:
+            self._paint_error_lens(event.rect())
+
+    def _paint_error_lens(self, area):
+        """ErrorLens: a sor végén dőlt, halvány üzenet (mint a VSCode bővítmény)."""
+        painter = QPainter(self.viewport())
+        font = QFont(self.font())
+        font.setItalic(True)
+        painter.setFont(font)
+        metrics = QFontMetrics(font)
+        gap = metrics.horizontalAdvance("    ")
+        offset = self.contentOffset()
+        right = self.viewport().width() - 8
+
+        for line_cursor, message, error in self._lens:
+            block = line_cursor.block()
+            if not block.isValid() or not block.isVisible():
+                continue
+            geometry = self.blockBoundingGeometry(block).translated(offset)
+            if geometry.bottom() < area.top() or geometry.top() > area.bottom():
+                continue
+            layout = block.layout()
+            line = layout.lineAt(layout.lineCount() - 1)
+            x = geometry.left() + layout.position().x() + line.x() + line.naturalTextWidth() + gap
+            if x >= right - metrics.horizontalAdvance("…"):
+                continue
+            text = metrics.elidedText(message, Qt.TextElideMode.ElideRight, int(right - x))
+            pen = QColor(color("underline-error" if error else "underline-warning"))
+            pen.setAlpha(200)
+            painter.setPen(pen)
+            top = geometry.top() + layout.position().y() + line.y()
+            painter.drawText(
+                QRectF(x, top, right - x, line.height()),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                text,
+            )
+        painter.end()
+
+    def replace_text(self, new_text: str):
+        """A teljes szöveg cseréje egy visszavonható lépésben, a kurzor és a görgetés
+        megtartásával (formázáshoz, újratöltéshez)."""
+        old_cursor = self.textCursor()
+        line, col = old_cursor.blockNumber(), old_cursor.positionInBlock()
+        scroll = self.verticalScrollBar().value()
+
+        cursor = QTextCursor(self.document())
+        cursor.beginEditBlock()
+        cursor.select(QTextCursor.SelectionType.Document)
+        cursor.insertText(new_text)
+        cursor.endEditBlock()
+
+        block = self.document().findBlockByNumber(min(line, self.blockCount() - 1))
+        cursor = QTextCursor(block)
+        cursor.movePosition(
+            QTextCursor.MoveOperation.Right,
+            QTextCursor.MoveMode.MoveAnchor,
+            min(col, block.length() - 1),
+        )
+        self.setTextCursor(cursor)
+        self.verticalScrollBar().setValue(scroll)
+
+    def reload_from_disk(self) -> bool:
+        """Újratölti a fájlt (pl. git ágváltás után). True, ha változott a tartalom."""
+        try:
+            content = self.file_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return False
+        if content == self.toPlainText():
+            return False
+        self.replace_text(content)
+        self.is_dirty = False
+        return True
+
+    def goto(self, row: int, column: int):
+        """Kurzor a megadott (1-től számozott) sorra/oszlopra, középre görgetve."""
+        cursor = QTextCursor(self.document())
+        cursor.setPosition(self._diag_position({"row": row, "column": column}))
+        self.setTextCursor(cursor)
+        self.centerCursor()
+        self.setFocus()
+
+    def line_number_area_width(self) -> int:
+        digits = len(str(max(1, self.blockCount())))
+        return 14 + self.fontMetrics().horizontalAdvance("9") * digits
+
+    def update_line_number_area_width(self, _):
+        self.setViewportMargins(self.line_number_area_width(), 0, 0, 0)
+
+    def update_line_number_area(self, rect, dy):
+        if dy:
+            self.line_number_area.scroll(0, dy)
+        else:
+            self.line_number_area.update(0, rect.y(), self.line_number_area.width(), rect.height())
+        if rect.contains(self.viewport().rect()):
+            self.update_line_number_area_width(0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        cr = self.contentsRect()
+        self.line_number_area.setGeometry(
+            QRect(cr.left(), cr.top(), self.line_number_area_width(), cr.height())
+        )
+
+    def line_number_area_paint_event(self, event):
+        painter = QPainter(self.line_number_area)
+        painter.fillRect(event.rect(), color("gutter-background"))
+
+        block = self.firstVisibleBlock()
+        block_number = block.blockNumber()
+        top = round(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
+        bottom = top + round(self.blockBoundingRect(block).height())
+
+        while block.isValid() and top <= event.rect().bottom():
+            if block.isVisible() and bottom >= event.rect().top():
+                painter.setPen(color("gutter-foreground"))
+                painter.drawText(
+                    0, top, self.line_number_area.width() - 6,
+                    self.fontMetrics().height(), Qt.AlignmentFlag.AlignRight,
+                    str(block_number + 1),
+                )
+            block = block.next()
+            top = bottom
+            bottom = top + round(self.blockBoundingRect(block).height())
+            block_number += 1
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Tab:
+            self.insertPlainText("    ")
+            return
+
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            cursor = self.textCursor()
+            current_line = cursor.block().text()
+            indent = len(current_line) - len(current_line.lstrip(" "))
+            extra = 4 if current_line.rstrip().endswith(":") else 0
+            super().keyPressEvent(event)
+            self.insertPlainText(" " * (indent + extra))
+            return
+
+        super().keyPressEvent(event)
+
+    def viewportEvent(self, event):
+        if event.type() == QEvent.Type.ToolTip:
+            pos = self.cursorForPosition(event.pos()).position()
+            texts = [t for s, e, t in self._diag_ranges if s <= pos <= e]
+            if texts:
+                QToolTip.showText(event.globalPos(), "\n".join(texts), self.viewport())
+            else:
+                QToolTip.hideText()
+            return True
+        return super().viewportEvent(event)

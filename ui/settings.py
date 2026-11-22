@@ -1,0 +1,425 @@
+# ui/settings.py
+# --------------
+
+"""
+Alkalmazásbeállítások (QSettings) és a Beállítások ablak.
+
+Felépítés (a Pénzügyi Napló Beállítások ablakának mintájára):
+- Bal oldalon kategóriagombok (Általános, Megjelenés, Futtatás).
+- Jobb oldalon QStackedWidget mutatja az aktuális beállítási oldalt:
+  oldalcím, rövid leírás, szakaszcímek.
+- A változások azonnal érvényesek; az ablak alján csak „Bezárás” gomb van.
+- Az objectName-ek (settingsSidebar, settingsCategoryButton, settingsPageTitle,
+  settingsSectionTitle, ...) alapján a ui/styles/*.qss fájlok stílusozzák.
+"""
+
+from collections.abc import Callable
+
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QComboBox,
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QRadioButton,
+    QScrollArea,
+    QSpinBox,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app_version import APP_ID
+from ui import fonts
+from ui.terminal import available_terminals
+from ui.theme import (
+    COLOR_SCHEMES,
+    EDITOR_THEMES,
+    STYLES,
+    color_scheme,
+    editor_theme,
+    style_mode,
+)
+
+RUN_MODES = {
+    "terminal": "Beépített terminálban (interaktív shell a panelben)",
+    "external": "Külső terminálablakban",
+}
+DEFAULT_RUN_MODE = "terminal"
+
+TOOLBAR_STYLES = {
+    "beside": ("Szöveg az ikonok mellett", Qt.ToolButtonStyle.ToolButtonTextBesideIcon),
+    "under": ("Szöveg az ikonok alatt", Qt.ToolButtonStyle.ToolButtonTextUnderIcon),
+    "icons": ("Csak ikonok", Qt.ToolButtonStyle.ToolButtonIconOnly),
+    "text": ("Csak szöveg", Qt.ToolButtonStyle.ToolButtonTextOnly),
+}
+DEFAULT_TOOLBAR_STYLE = "beside"
+
+
+def app_settings() -> QSettings:
+    return QSettings(APP_ID, APP_ID)
+
+
+def run_mode() -> str:
+    mode = app_settings().value("run/mode", DEFAULT_RUN_MODE)
+    return mode if mode in RUN_MODES else DEFAULT_RUN_MODE
+
+
+def external_terminal() -> str | None:
+    """A választott külső terminál programneve; None = automatikus."""
+    return app_settings().value("run/external_terminal", "") or None
+
+
+def toolbar_style_key() -> str:
+    key = str(app_settings().value("appearance/toolbar_style", DEFAULT_TOOLBAR_STYLE))
+    return key if key in TOOLBAR_STYLES else DEFAULT_TOOLBAR_STYLE
+
+
+def toolbar_style() -> Qt.ToolButtonStyle:
+    return TOOLBAR_STYLES[toolbar_style_key()][1]
+
+
+class SettingsDialog(QDialog):
+    """Az alkalmazás Beállítások ablaka.
+
+    on_appearance_changed: a megjelenés (stílus, színmód, szerkesztő, eszköztár)
+    változásakor hívódik, hogy a főablak(ok) azonnal frissüljenek.
+    on_reset_layout: a panelméretek alaphelyzetbe állítása.
+    """
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        on_appearance_changed: Callable[[], None] | None = None,
+        on_reset_layout: Callable[[], None] | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._on_appearance_changed = on_appearance_changed or (lambda: None)
+        self._on_reset_layout = on_reset_layout or (lambda: None)
+
+        self.setWindowTitle("Beállítások")
+        self.setObjectName("settingsDialog")
+        self.resize(820, 560)
+
+        # A bal oldali kategóriagombok: egyszerre csak egy aktív
+        self.category_group = QButtonGroup(self)
+        self.category_group.setExclusive(True)
+
+        # A jobb oldali tartalomterület: a kategóriákhoz tartozó oldalak
+        self.stack = QStackedWidget()
+        self.stack.setObjectName("settingsStack")
+
+        main_layout = QHBoxLayout(self)
+        main_layout.setContentsMargins(14, 14, 14, 14)
+        main_layout.setSpacing(14)
+        main_layout.addWidget(self._build_sidebar())
+        main_layout.addWidget(self._build_content_area(), 1)
+
+        self.general_btn.setChecked(True)
+        self._show_page("general")
+
+    # ------------------------------------------------------------ váz
+
+    def _build_sidebar(self) -> QWidget:
+        sidebar = QFrame()
+        sidebar.setObjectName("settingsSidebar")
+        sidebar.setFixedWidth(180)
+
+        layout = QVBoxLayout(sidebar)
+        layout.setContentsMargins(10, 12, 10, 12)
+        layout.setSpacing(6)
+
+        self.general_btn = self._create_category_button("Általános", "general")
+        self.appearance_btn = self._create_category_button("Megjelenés", "appearance")
+        self.run_btn = self._create_category_button("Futtatás", "run")
+
+        layout.addWidget(self.general_btn)
+        layout.addWidget(self.appearance_btn)
+        layout.addWidget(self.run_btn)
+        layout.addStretch(1)
+        return sidebar
+
+    def _create_category_button(self, text: str, page_key: str) -> QPushButton:
+        button = QPushButton(text)
+        button.setObjectName("settingsCategoryButton")
+        button.setCheckable(True)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.category_group.addButton(button)
+        button.clicked.connect(lambda: self._show_page(page_key))
+        return button
+
+    def _show_page(self, key: str) -> None:
+        self.stack.setCurrentIndex(self._page_index[key])
+
+    def _build_content_area(self) -> QWidget:
+        content = QFrame()
+        content.setObjectName("settingsContent")
+
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
+
+        self._page_index: dict[str, int] = {}
+        for key, page in (
+            ("general", self._build_general_page()),
+            ("appearance", self._build_appearance_page()),
+            ("run", self._build_run_page()),
+        ):
+            self._page_index[key] = self.stack.addWidget(self._scrollable(page))
+        layout.addWidget(self.stack)
+
+        button_row = QHBoxLayout()
+        button_row.addStretch(1)
+        close_btn = QPushButton("Bezárás")
+        close_btn.setObjectName("settingsCloseButton")
+        close_btn.clicked.connect(self.accept)
+        button_row.addWidget(close_btn)
+        layout.addLayout(button_row)
+        return content
+
+    @staticmethod
+    def _scrollable(page: QWidget) -> QScrollArea:
+        """Egy beállítási oldal görgethető tartóba csomagolva (keret és saját háttér nélkül)."""
+        scroll = QScrollArea()
+        scroll.setObjectName("settingsPageScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.viewport().setObjectName("settingsPageViewport")
+        scroll.setWidget(page)
+        # A QScrollArea bekapcsolja az oldal háttérkitöltését (ablakszín): ne fedje
+        # el a tartalomterület (#settingsContent) saját hátterét
+        page.setObjectName("settingsPage")
+        page.setAutoFillBackground(False)
+        scroll.viewport().setAutoFillBackground(False)
+        return scroll
+
+    # ------------------------------------------------------- építőelemek
+
+    @staticmethod
+    def _create_page_title(text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("settingsPageTitle")
+        return label
+
+    @staticmethod
+    def _create_section_title(text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("settingsSectionTitle")
+        return label
+
+    @staticmethod
+    def _create_description_label(text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("settingsDescriptionLabel")
+        label.setWordWrap(True)
+        return label
+
+    def _radio_group(
+        self, page: QWidget, options: dict, current: str, on_select: Callable[[str], None]
+    ) -> list[QRadioButton]:
+        """Rádiógombok egy szótárból; a jelzést csak az alapállapot után kötjük be,
+        így az ablak megnyitása nem vált véletlenül beállítást."""
+        group = QButtonGroup(page)
+        radios = []
+        for key, label in options.items():
+            radio = QRadioButton(label if isinstance(label, str) else label[0])
+            radio.setObjectName("settingsRadioButton")
+            radio.setChecked(key == current)
+            group.addButton(radio)
+            radios.append(radio)
+        for radio, key in zip(radios, options, strict=True):
+            radio.toggled.connect(lambda checked, k=key: on_select(k) if checked else None)
+        return radios
+
+    @staticmethod
+    def _new_page() -> tuple[QWidget, QVBoxLayout]:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        return page, layout
+
+    # ------------------------------------------------------------ oldalak
+
+    def _build_general_page(self) -> QWidget:
+        page, layout = self._new_page()
+        layout.addWidget(self._create_page_title("Általános"))
+        layout.addWidget(self._create_description_label("Az alkalmazás általános beállításai."))
+
+        layout.addWidget(self._create_section_title("Ablakelrendezés"))
+        layout.addWidget(
+            self._create_description_label(
+                "A panelek (projektfa, szerkesztő, terminál) méreteit a program bezáráskor "
+                "megjegyzi. Itt visszaállíthatod az alapértelmezett elrendezést."
+            )
+        )
+        reset_btn = QPushButton("Panelméretek visszaállítása")
+        reset_btn.setObjectName("settingsActionButton")
+        reset_btn.clicked.connect(self._on_reset_layout)
+        layout.addWidget(reset_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+
+        layout.addWidget(self._create_section_title("Beállítások helye"))
+        path = QLabel(app_settings().fileName())
+        path.setObjectName("settingsMutedLabel")
+        path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        path.setWordWrap(True)
+        layout.addWidget(path)
+
+        layout.addStretch(1)
+        return page
+
+    def _build_appearance_page(self) -> QWidget:
+        page, layout = self._new_page()
+        layout.addWidget(self._create_page_title("Megjelenés"))
+        layout.addWidget(
+            self._create_description_label(
+                "Az alkalmazás kinézetével és eszköztárával kapcsolatos beállítások. "
+                "A változások azonnal érvényesek."
+            )
+        )
+
+        layout.addWidget(self._create_section_title("Eszköztár"))
+        for radio in self._radio_group(
+            page, TOOLBAR_STYLES, toolbar_style_key(),
+            lambda key: self._set("appearance/toolbar_style", key),
+        ):
+            layout.addWidget(radio)
+
+        layout.addWidget(self._create_section_title("Téma"))
+        theme_combo = QComboBox()
+        theme_combo.setObjectName("settingsComboBox")
+        for key, (label, _file) in STYLES.items():
+            theme_combo.addItem(label, key)
+        theme_combo.setCurrentIndex(max(0, theme_combo.findData(style_mode())))
+        theme_combo.currentIndexChanged.connect(
+            lambda _i: self._set("appearance/style", theme_combo.currentData())
+        )
+        layout.addWidget(theme_combo)
+
+        scheme_label = QLabel("Színmód:")
+        scheme_label.setObjectName("settingsFieldLabel")
+        scheme_row = QHBoxLayout()
+        scheme_row.setSpacing(12)
+        scheme_row.addWidget(scheme_label)
+        for radio in self._radio_group(
+            page, COLOR_SCHEMES, color_scheme(),
+            lambda key: self._set("appearance/scheme", key),
+        ):
+            scheme_row.addWidget(radio)
+        scheme_row.addStretch(1)
+        layout.addLayout(scheme_row)
+
+        self._build_font_section(page, layout)
+
+        layout.addWidget(self._create_section_title("Kódszerkesztő színei"))
+        layout.addWidget(
+            self._create_description_label(
+                "A szerkesztő színei a felülettől függetlenül választhatók "
+                "(pl. világos felület sötét szerkesztővel)."
+            )
+        )
+        for radio in self._radio_group(
+            page, EDITOR_THEMES, editor_theme(),
+            lambda key: self._set("appearance/editor", key),
+        ):
+            layout.addWidget(radio)
+
+        layout.addStretch(1)
+        return page
+
+    def _build_font_section(self, page: QWidget, layout: QVBoxLayout) -> None:
+        """Betűtípus a kódszerkesztőhöz és a terminálhoz (csak fix szélességűek)."""
+        layout.addWidget(self._create_section_title("Betűtípus"))
+
+        family_combo = QComboBox()
+        family_combo.setObjectName("settingsComboBox")
+        family_combo.addItem(f"Automatikus ({fonts.default_family()})", "")
+        for name in fonts.monospace_families():
+            family_combo.addItem(name, name)
+        chosen = str(app_settings().value("fonts/family", "") or "")
+        family_combo.setCurrentIndex(max(0, family_combo.findData(chosen)))
+        family_combo.currentIndexChanged.connect(
+            lambda _i: self._set("fonts/family", family_combo.currentData())
+        )
+        layout.addWidget(family_combo)
+
+        def size_spin(key: str, value: int) -> QSpinBox:
+            spin = QSpinBox()
+            spin.setObjectName("settingsSpinBox")
+            spin.setRange(6, 40)
+            spin.setSuffix(" pt")
+            spin.setValue(value)
+            spin.valueChanged.connect(lambda v: self._set(key, v))
+            return spin
+
+        size_row = QHBoxLayout()
+        size_row.setSpacing(10)
+        for text, key, value in (
+            ("Szerkesztő:", "fonts/editor_size", fonts.editor_size()),
+            ("Terminál:", "fonts/terminal_size", fonts.terminal_size()),
+        ):
+            label = QLabel(text)
+            label.setObjectName("settingsFieldLabel")
+            size_row.addWidget(label)
+            size_row.addWidget(size_spin(key, value))
+            size_row.addSpacing(12)
+        size_row.addStretch(1)
+        layout.addLayout(size_row)
+
+        if "JetBrains Mono" not in fonts.monospace_families():
+            layout.addWidget(
+                self._create_description_label(
+                    "Tipp: a kódhoz tervezett JetBrains Mono betűtípus telepítése: "
+                    "sudo apt install fonts-jetbrains-mono (utána az Automatikus ezt választja)."
+                )
+            )
+
+    def _build_run_page(self) -> QWidget:
+        page, layout = self._new_page()
+        layout.addWidget(self._create_page_title("Futtatás"))
+        layout.addWidget(
+            self._create_description_label(
+                "Hol fusson az aktuális fájl az F5 megnyomásakor. A beépített terminál "
+                "a projekt venv-jét automatikusan aktiválja."
+            )
+        )
+
+        layout.addWidget(self._create_section_title("Futtatás (F5) helye"))
+        for radio in self._radio_group(
+            page, RUN_MODES, run_mode(), lambda key: self._set("run/mode", key, appearance=False)
+        ):
+            layout.addWidget(radio)
+
+        layout.addWidget(self._create_section_title("Külső terminál"))
+        terminal_combo = QComboBox()
+        terminal_combo.setObjectName("settingsComboBox")
+        terminal_combo.addItem("Automatikus", "")
+        for program in available_terminals():
+            terminal_combo.addItem(program, program)
+        terminal_combo.setCurrentIndex(max(0, terminal_combo.findData(external_terminal() or "")))
+        terminal_combo.currentIndexChanged.connect(
+            lambda _i: self._set(
+                "run/external_terminal", terminal_combo.currentData(), appearance=False
+            )
+        )
+        layout.addWidget(terminal_combo)
+        layout.addWidget(
+            self._create_description_label(
+                "A külső terminál a Futtatás menü „külső terminálablakban” pontjához "
+                "és a külső terminál nyitásához használatos."
+            )
+        )
+
+        layout.addStretch(1)
+        return page
+
+    # ------------------------------------------------------------- mentés
+
+    def _set(self, key: str, value, appearance: bool = True) -> None:
+        app_settings().setValue(key, value)
+        if appearance:
+            self._on_appearance_changed()
