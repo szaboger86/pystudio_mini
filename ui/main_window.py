@@ -765,7 +765,10 @@ class MiniIDE(QMainWindow):
         inside = self.project_root is not None and is_within(path, self.project_root)
         project = self.project_root.name if inside else "—"
         self.tabs.tabBar().setTabData(idx, sub)
-        self.tabs.setTabToolTip(idx, f"{path}\nProjekt: {project}")
+        tip = f"{path}\nProjekt: {project}"
+        if editor.file_missing:
+            tip += "\n\nA fájl nem létezik (törölve, vagy ezen az ágon nincs).\nMentéssel újra létrehozhatod."
+        self.tabs.setTabToolTip(idx, tip)
         # A QTabBar gyorsítótárazza a fülméreteket; ez kikényszeríti az újraszámolást
         bar = self.tabs.tabBar()
         bar.setIconSize(bar.iconSize())
@@ -781,8 +784,14 @@ class MiniIDE(QMainWindow):
     def _update_tab_title(self, editor: CodeEditor):
         idx = self.tabs.indexOf(editor)
         if idx != -1:
+            # Törölt fájl (pl. ágváltás után ezen az ágon nincs): a fül áthúzva, pirosan
+            missing = not editor.file_path.exists()
+            changed = missing != editor.file_missing
+            editor.file_missing = missing
             mark = " *" if editor.is_dirty else ""
             self.tabs.setTabText(idx, f"{editor.file_path.name}{mark}")
+            if changed:
+                self._apply_tab_info(idx)
 
     def _update_cursor_label(self):
         editor = self.tabs.currentWidget()
@@ -799,6 +808,8 @@ class MiniIDE(QMainWindow):
         if not isinstance(editor, CodeEditor):
             return False
         try:
+            # Törölt fájl mentése: a mappája is eltűnhetett (pl. ágváltás után)
+            editor.file_path.parent.mkdir(parents=True, exist_ok=True)
             editor.file_path.write_text(editor.toPlainText(), encoding="utf-8")
             editor.is_dirty = False
             self._update_tab_title(editor)
@@ -1630,22 +1641,24 @@ class MiniIDE(QMainWindow):
             )
 
     def _after_branch_change(self, message: str):
-        """Ágváltás után a nyitott fájlok a lemezről újratöltődnek; ami eltűnt, bezárul."""
-        reloaded, closed = 0, []
+        """Ágváltás után a nyitott fájlok a lemezről újratöltődnek. Ami ezen az ágon nem
+        létezik, az – a VSCode-hoz hasonlóan – nyitva marad, áthúzott piros füllel;
+        mentéssel újra létrehozható, visszaváltáskor pedig magától visszaáll."""
+        reloaded, missing = 0, []
         for i in reversed(range(self.tabs.count())):
             editor = self.tabs.widget(i)
             if not isinstance(editor, CodeEditor):
                 continue
             if not editor.file_path.exists():
-                closed.append(editor.file_path.name)
-                self._close_tab(i)
+                missing.append(editor.file_path.name)
             elif editor.reload_from_disk():
                 reloaded += 1
+            self._update_tab_title(editor)
         extra = []
         if reloaded:
             extra.append(f"{reloaded} fájl újratöltve")
-        if closed:
-            extra.append(f"bezárva (ezen az ágon nincs): {', '.join(closed)}")
+        if missing:
+            extra.append(f"ezen az ágon nincs (áthúzva): {', '.join(missing)}")
         self._flash(message + (" – " + "; ".join(extra) if extra else ""), 8000)
         self.git.refresh()
 
