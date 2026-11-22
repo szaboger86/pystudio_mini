@@ -58,6 +58,19 @@ TOOLBAR_STYLES = {
 }
 DEFAULT_TOOLBAR_STYLE = "beside"
 
+# Ágváltás, ha vannak nem commitolt változások (a "vscode" a VSCode viselkedése)
+SWITCH_MODES = {
+    "vscode": ("VSCode-szerű (alapértelmezett)",
+               ("A változások jönnek az új ágra (git switch). Ha ütköznének, kérdez: "
+               "Stash & Checkout / Migrate Changes / Force Checkout.")),
+    "ask": ("Mindig kérdezzen",
+            "Ha van nem commitolt változás, minden ágváltás előtt választhatsz."),
+    "autostash": ("Ágonkénti automatikus félretétel (auto-stash)",
+                  ("Minden ág megtartja a saját félbehagyott munkáját: váltáskor stash-be "
+                  "kerül, visszaváltáskor magától visszajön.")),
+}
+DEFAULT_SWITCH_MODE = "vscode"
+
 
 def app_settings() -> QSettings:
     return QSettings(APP_ID, APP_ID)
@@ -71,6 +84,11 @@ def run_mode() -> str:
 def external_terminal() -> str | None:
     """A választott külső terminál programneve; None = automatikus."""
     return app_settings().value("run/external_terminal", "") or None
+
+
+def branch_switch_mode() -> str:
+    mode = app_settings().value("git/switch_mode", DEFAULT_SWITCH_MODE)
+    return mode if mode in SWITCH_MODES else DEFAULT_SWITCH_MODE
 
 
 def toolbar_style_key() -> str:
@@ -135,10 +153,12 @@ class SettingsDialog(QDialog):
         self.general_btn = self._create_category_button("Általános", "general")
         self.appearance_btn = self._create_category_button("Megjelenés", "appearance")
         self.run_btn = self._create_category_button("Futtatás", "run")
+        self.git_btn = self._create_category_button("Git", "git")
 
         layout.addWidget(self.general_btn)
         layout.addWidget(self.appearance_btn)
         layout.addWidget(self.run_btn)
+        layout.addWidget(self.git_btn)
         layout.addStretch(1)
         return sidebar
 
@@ -167,6 +187,7 @@ class SettingsDialog(QDialog):
             ("general", self._build_general_page()),
             ("appearance", self._build_appearance_page()),
             ("run", self._build_run_page()),
+            ("git", self._build_git_page()),
         ):
             self._page_index[key] = self.stack.addWidget(self._scrollable(page))
         layout.addWidget(self.stack)
@@ -413,6 +434,59 @@ class SettingsDialog(QDialog):
                 "és a külső terminál nyitásához használatos."
             )
         )
+
+        layout.addStretch(1)
+        return page
+
+    def _build_git_page(self) -> QWidget:
+        page, layout = self._new_page()
+        layout.addWidget(self._create_page_title("Git"))
+        layout.addWidget(
+            self._create_description_label(
+                "A PyStudio Mini csak helyi git-műveleteket végez (nincs push / pull)."
+            )
+        )
+
+        layout.addWidget(self._create_section_title("Ágváltás nem commitolt változásokkal"))
+        layout.addWidget(
+            self._create_description_label(
+                "Mi történjen a még nem commitolt módosításokkal, ha másik ágra váltasz?"
+            )
+        )
+        for radio, (_label, text) in zip(
+            self._radio_group(
+                page, SWITCH_MODES, branch_switch_mode(),
+                lambda key: self._set("git/switch_mode", key, appearance=False),
+            ),
+            SWITCH_MODES.values(),
+            strict=True,
+        ):
+            layout.addWidget(radio)
+            hint = self._create_description_label(text)
+            hint.setContentsMargins(24, 0, 0, 4)
+            layout.addWidget(hint)
+
+        layout.addWidget(self._create_section_title("Fogalmak – így hívja a git és a VSCode"))
+        for term, text in (
+            ("Ágváltás (git switch / checkout)",
+             ("A munkamappa átáll a másik ág állapotára. A nem commitolt változások a git "
+             "alapviselkedése szerint VELED JÖNNEK az új ágra – ha nem ütköznek az ott "
+             "lévő fájlokkal. Ha ütköznek, a git megtagadja a váltást.")),
+            ("Félretétel (git stash)",
+             ("A változások egy félretevő tárolóba kerülnek, a munkamappa tiszta lesz. "
+             "Visszahozás: git stash pop. Lista: git stash list.")),
+            ("Félretétel és váltás (Stash & Checkout)",
+             ("Félreteszi a változásokat, aztán vált. A régi ágra visszatérve a PyStudio "
+             "felajánlja a visszahozásukat.")),
+            ("Változások átvitele (Migrate Changes)",
+             ("Félreteszi, átvált, majd az új ágon visszarakja a változásokat "
+             "(git stash → git switch → git stash pop) – akkor is, ha a sima váltás ütközne.")),
+            ("Eldobás és váltás (Force Checkout)",
+             ("A változások eltűnnek a munkamappából. A VSCode tényleg eldobja őket; a "
+             "PyStudio biztonságból mégis stash-be teszi („eldobva” címkével), így a "
+             "git stash list-ből visszahozhatók.")),
+        ):
+            layout.addWidget(self._create_description_label(f"<b>{term}</b><br>{text}"))
 
         layout.addStretch(1)
         return page

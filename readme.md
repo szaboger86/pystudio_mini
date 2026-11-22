@@ -73,6 +73,11 @@ pystudio_mini/
 Git (állapotsor bal oldala): ág neve, ● módosított, +új fájlok, ✔ tiszta, ⚠ ütközés.
 Kattintásra: helyi ágak (perjeles ágak almenüben), váltás, új ág, git init.
 Ágváltáskor a nem mentett fájlokat menteni kell; utána a nyitott fájlok újratöltődnek.
+Nem commitolt változások ágváltáskor (Beállítások → Git), alapból VSCode-szerűen:
+  a változások jönnek az új ágra (git switch); ütközésnél kérdez:
+  Félretétel és váltás (Stash & Checkout) / Változások átvitele (Migrate Changes) /
+  Eldobás és váltás (Force Checkout – biztonságból mégis stash-be kerül).
+  Választható még: „Mindig kérdezzen” és „Ágonkénti automatikus félretétel (auto-stash)”.
 
 Csomagolás (.deb) – a Pénzügyi Napló mintájára:
   bash packaging/deb/build_deb.sh        → build/pystudio-mini.deb

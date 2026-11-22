@@ -11,6 +11,9 @@ Git-műveletek a Git panelhez – kizárólag HELYI műveletek (nincs push / fet
   - branch_path():    a dev → preview → main út (hány commit vár a következő szintre)
   - revert / restore_file / reset_to: visszaállítások; a reset előtt mindig
     mentő ág készül (mentes/<ág>-<időpont>), így semmi nem vész el
+  - switch / stash_and_switch / migrate_and_switch / force_switch: ágváltás
+    nem commitolt változásokkal (VSCode: Stash & Checkout, Migrate Changes,
+    Force Checkout); find_stash / stash_pop: a félretett munka visszahozása
 """
 
 from __future__ import annotations
@@ -198,3 +201,85 @@ def reset_to(root: Path, branch: str | None, sha: str) -> tuple[bool, str]:
     if not ok:
         return False, out
     return True, backup
+
+
+# ------------------------------------------------------------------ ágváltás
+#
+# Fogalmak (a VSCode elnevezéseivel):
+#   git switch         – ágváltás; a nem commitolt változások JÖNNEK az új ágra
+#                        (ha nem ütköznek az ott lévő fájlokkal)
+#   git stash          – "félretevő tároló": a változások elmentődnek, a munkamappa
+#                        tiszta lesz; később visszahozhatók (git stash pop)
+#   Stash & Checkout   – félretétel, aztán váltás
+#   Migrate Changes    – félretétel, váltás, majd visszarakás az új ágon
+#   Force Checkout     – váltás a változások eldobásával (itt biztonságból
+#                        mégis stash-be kerülnek, így visszahozhatók)
+
+STASH_LABEL = "PyStudio – félretéve: "
+DISCARD_LABEL = "PyStudio – eldobva (Force Checkout): "
+
+
+def switch(root: Path, branch: str) -> tuple[bool, str]:
+    """Sikernél üres üzenet (a git a magával vitt fájlokat listázná ki), hibánál a git szövege."""
+    ok, out = run_git(root, "switch", branch)
+    return ok, "" if ok else out
+
+
+def stash_push(root: Path, message: str) -> tuple[bool, str]:
+    """Minden változás (a nem követett fájlokkal együtt) a stash-be."""
+    return run_git(root, "stash", "push", "--include-untracked", "-m", message)
+
+
+def find_stash(root: Path, branch: str) -> str | None:
+    """A(z) <branch> ágon PyStudio által félretett stash hivatkozása (pl. stash@{0})."""
+    ok, out = run_git(root, "stash", "list", "--format=%gd%x00%s")
+    if not ok:
+        return None
+    for line in out.splitlines():
+        ref, _, subject = line.partition("\0")
+        if subject.endswith(STASH_LABEL + branch):
+            return ref
+    return None
+
+
+def stash_pop(root: Path, ref: str) -> tuple[bool, str]:
+    """Visszarakás; ütközésnél a git megtartja a stash-t, a fájlokba ütközésjelek kerülnek."""
+    return run_git(root, "stash", "pop", ref)
+
+
+def stash_and_switch(root: Path, current: str, branch: str, label: str = STASH_LABEL) -> tuple[bool, str]:
+    """Stash & Checkout. Ha a váltás mégsem sikerül, a változások visszakerülnek."""
+    if not changes(root):
+        # Nincs mit félretenni (és így nem jön létre stash, amit tévedésből visszaraknánk)
+        return switch(root, branch)
+    ok, out = stash_push(root, label + current)
+    if not ok:
+        return False, f"A félretétel (git stash) nem sikerült:\n{out}"
+    ok, out = switch(root, branch)
+    if not ok:
+        stash_pop(root, "stash@{0}")
+        return False, out
+    return True, ""
+
+
+def migrate_and_switch(root: Path, current: str, branch: str) -> tuple[bool, str]:
+    """Migrate Changes: stash → switch → stash pop. (True, üzenet): ütközésnél is
+    átváltott, de az üzenet jelzi, hogy kézzel kell rendbe tenni."""
+    if not changes(root):
+        return switch(root, branch)
+    ok, out = stash_and_switch(root, current, branch)
+    if not ok:
+        return False, out
+    ok, out = stash_pop(root, "stash@{0}")
+    if not ok:
+        return True, (
+            "Átváltottam, de a változások visszarakása (git stash pop) ütközött:\n"
+            f"{out}\n\nAz ütköző fájlokban <<<<<<< / >>>>>>> jelek vannak; a félretett "
+            "változat megmaradt a stash-ben."
+        )
+    return True, ""
+
+
+def force_switch(root: Path, current: str, branch: str) -> tuple[bool, str]:
+    """Force Checkout – de semmi nem vész el: a változások egy "eldobva" stash-be kerülnek."""
+    return stash_and_switch(root, current, branch, label=DISCARD_LABEL)

@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_NAME
-from ui import view_prefs
+from ui import git_ops, view_prefs
 from ui.about_dialog import AboutDialog
 from ui.color_scheme import themed_icon
 from ui.desktop import open_path, show_in_folder
@@ -66,6 +66,7 @@ from ui.settings import (
     TOOLBAR_STYLES,
     SettingsDialog,
     app_settings,
+    branch_switch_mode,
     external_terminal,
     run_mode,
     toolbar_style,
@@ -1446,20 +1447,132 @@ class MiniIDE(QMainWindow):
         return True
 
     def switch_branch(self, branch: str):
+        """Ágváltás. A nem commitolt változások kezelése a Beállítások → Git szerint:
+        vscode (alap) / ask / autostash – a fogalmakat lásd: ui/git_ops.py."""
         root = self.git.root
         if root is None or not self._save_all_before_git():
             return
-        ok, output = run_git(root, "switch", branch)
+        current = (self.git.info.branch if self.git.info else None) or "HEAD"
+        dirty = len(git_ops.changes(root))
+        mode = branch_switch_mode()
+
+        if dirty and mode == "autostash":
+            ok, out = git_ops.stash_and_switch(root, current, branch)
+            note = f"{dirty} változás félretéve a(z) {current} ághoz (git stash)"
+        elif dirty and mode == "ask":
+            ok, out, note = self._switch_with_choice(root, current, branch, dirty, conflict="")
+        else:
+            ok, out = git_ops.switch(root, branch)
+            note = (f"{dirty} nem commitolt változás átjött a(z) {current} ágról (git switch)"
+                    if dirty and ok else "")
+            if not ok and dirty:
+                # Ütközés: a VSCode itt kérdez (Stash & Checkout / Migrate / Force)
+                ok, out, note = self._switch_with_choice(root, current, branch, dirty, conflict=out)
+
+        if not ok:
+            if out:
+                QMessageBox.warning(
+                    self, "Ágváltás nem sikerült",
+                    f"Nem sikerült átváltani erre: {branch}\n\n{out}",
+                )
+            return
+        if out:  # sikerült, de van mit jelezni (pl. Migrate utáni ütközés)
+            QMessageBox.information(self, "Ágváltás", out)
+
+        note = "; ".join(filter(None, [note, self._restore_stash_for(root, branch, mode)]))
+        self._after_branch_change(f"Átváltva: {branch}" + (f" – {note}" if note else ""))
+
+    def _switch_with_choice(
+        self, root: Path, current: str, branch: str, dirty: int, conflict: str
+    ) -> tuple[bool, str, str]:
+        """Kérdés: mi legyen a nem commitolt változásokkal? (siker, üzenet, állapotsor-szöveg).
+        Mégse esetén (False, "", "")."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Nem commitolt változások")
+        if conflict:
+            box.setText(
+                f"A(z) {current} ágon {dirty} nem commitolt változás van, és ezek ütköznének "
+                f"a(z) {branch} ág fájljaival – ezért a git nem vált át magától."
+            )
+            box.setDetailedText(conflict)
+        else:
+            box.setText(
+                f"A(z) {current} ágon {dirty} nem commitolt változás van. "
+                f"Mi legyen velük, ha átváltasz erre: {branch}?"
+            )
+        info = []
+        carry = None
+        if not conflict:
+            carry = box.addButton("Viszem magammal (git switch)", QMessageBox.ButtonRole.AcceptRole)
+            info.append("<b>Viszem magammal (git switch)</b>: a git alapviselkedése – a "
+                        "változások az új ágon folytatódnak.")
+        stash = box.addButton("Félretétel és váltás (Stash & Checkout)", QMessageBox.ButtonRole.AcceptRole)
+        migrate = box.addButton("Változások átvitele (Migrate Changes)", QMessageBox.ButtonRole.AcceptRole)
+        force = box.addButton("Eldobás és váltás (Force Checkout)", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("Mégse", QMessageBox.ButtonRole.RejectRole)
+        info += [
+            (f"<b>Félretétel és váltás (Stash & Checkout)</b>: a változások a félretevő "
+            f"tárolóba (git stash) kerülnek; ha visszajössz a(z) {current} ágra, visszakapod őket."),
+            ("<b>Változások átvitele (Migrate Changes)</b>: félreteszi, átvált, és az új ágon "
+            "visszarakja (git stash → switch → stash pop)."),
+            ("<b>Eldobás és váltás (Force Checkout)</b>: a változások eltűnnek a munkamappából "
+            "(biztonságból egy „eldobva” stash-be kerülnek)."),
+        ]
+        box.setInformativeText("<br><br>".join(info))
+        box.setDefaultButton(carry or stash)
+        box.exec()
+        chosen = box.clickedButton()
+
+        if chosen is carry:
+            ok, out = git_ops.switch(root, branch)
+            if not ok:  # mégis ütközik: kérdezzünk újra, már az ütközés ismeretében
+                return self._switch_with_choice(root, current, branch, dirty, conflict=out)
+            return True, "", f"{dirty} változás átjött a(z) {current} ágról (git switch)"
+        if chosen is stash:
+            ok, out = git_ops.stash_and_switch(root, current, branch)
+            return ok, out, f"{dirty} változás félretéve a(z) {current} ághoz (git stash)"
+        if chosen is migrate:
+            ok, out = git_ops.migrate_and_switch(root, current, branch)
+            return ok, out, f"{dirty} változás átvive (Migrate Changes)"
+        if chosen is force:
+            sure = QMessageBox.warning(
+                self, "Eldobás és váltás (Force Checkout)",
+                f"A(z) {dirty} nem commitolt változás eltűnik a munkamappából.\n\n"
+                "Biztonságból a PyStudio egy „eldobva” stash-be teszi őket, így szükség "
+                "esetén a terminálból visszahozhatók (git stash list → git stash pop).",
+                QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+            )
+            if sure != QMessageBox.StandardButton.Discard:
+                return False, "", ""
+            ok, out = git_ops.force_switch(root, current, branch)
+            return ok, out, f"{dirty} változás eldobva (Force Checkout, stash-ben megvan)"
+        return False, "", ""
+
+    def _restore_stash_for(self, root: Path, branch: str, mode: str) -> str:
+        """Ha erre az ágra van PyStudio által félretett munka: autostash módban magától,
+        egyébként kérdésre visszakerül (git stash pop). Az állapotsor-szöveget adja vissza."""
+        ref = git_ops.find_stash(root, branch)
+        if ref is None:
+            return ""
+        if mode != "autostash":
+            reply = QMessageBox.question(
+                self, "Félretett változások",
+                f"Erre az ágra ({branch}) korábban félretett változások vannak (git stash).\n\n"
+                "Visszahozzam őket? (git stash pop)",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return "a félretett változások a stash-ben maradtak"
+        ok, out = git_ops.stash_pop(root, ref)
         if not ok:
             QMessageBox.warning(
-                self,
-                "Ágváltás nem sikerült",
-                f"Nem sikerült átváltani erre: {branch}\n\n{output}\n\n"
-                "Tipp: ha a nem commitolt módosítások ütköznek, előbb commitold "
-                "vagy tedd félre őket (git stash) a terminálban.",
+                self, "Visszahozás ütközéssel",
+                f"A félretett változások visszarakása (git stash pop) ütközött:\n\n{out}\n\n"
+                "Az ütköző fájlokban <<<<<<< / >>>>>>> jelek vannak; a stash megmaradt.",
             )
-            return
-        self._after_branch_change(f"Átváltva: {branch}")
+            return "a visszahozás ütközött"
+        return "félretett változások visszahozva (git stash pop)"
 
     def create_branch(self):
         root = self.git.root
