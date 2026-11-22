@@ -99,3 +99,19 @@ QLabel#gitSectionTitle {
     padding-top: 4px;
 }
 QLabel#gitBranchPath { padding: 2px 0px 4px 0px; }
+/* Áthozás (git merge) gomb: állandó vékony keret, rámutatva a szokásos kitöltés */
+QToolButton#gitMergeButton {
+    border: 1px solid #308cc6;
+    border-radius: 3px;
+    padding: 3px 6px;
+}
+QToolButton#gitMergeButton:hover { background-color: rgba(48, 140, 198, 0.12); }
+QToolButton#gitMergeButton:pressed { background-color: rgba(48, 140, 198, 0.25); }
+QToolButton#gitMergeButton:disabled { border-color: #b8b8b8; background: transparent; }
+
+/* Ütközéssáv a szerkesztő fölött (áthozás közben, ütköző fájlnál) */
+QFrame#conflictBar {
+    background-color: #fff3cd;
+    border-bottom: 1px solid #e0b400;
+}
+QLabel#conflictBarLabel { color: #664d03; background: transparent; }

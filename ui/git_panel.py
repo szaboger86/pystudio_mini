@@ -8,6 +8,7 @@ Git panel az oldalsávban (a Mappanézet mellett) – csak helyi műveletek.
     │ [ Commit ]  [ Pillanatkép ]  [ ↻ ]     │
     │ Változások (3)                         │   pipálható, dupla klikk: különbség
     │ Ágak útja:  dev →(2)→ preview →(1)→ main
+    │ [ ⇣ Áthozás: dev → preview (2) ▾ ]     │   git merge (távoli tárolónál: pull)
     │ Commitok – dev                         │   jobb klikk: megtekintés, fájl vissza,
     └────────────────────────────────────────┘   visszavonás, új ág innen, visszaállás
 
@@ -22,25 +23,22 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import (
-    QFont,
     QKeySequence,
     QShortcut,
-    QSyntaxHighlighter,
-    QTextCharFormat,
 )
 from PySide6.QtWidgets import (
-    QDialog,
-    QDialogButtonBox,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QToolButton,
     QTreeWidget,
@@ -50,48 +48,13 @@ from PySide6.QtWidgets import (
 )
 
 from ui import git_ops
+from ui.commit_view import ChangesDialog
 from ui.git import is_valid_branch_name, local_branches
+from ui.merge_dialog import MergeDialog
 from ui.theme import color
 
 PATH_ROLE = Qt.ItemDataRole.UserRole
 SHA_ROLE = Qt.ItemDataRole.UserRole + 1
-
-
-class DiffHighlighter(QSyntaxHighlighter):
-    """Egyszerű diff-színezés: + zöld, - piros, @@ kék, fejléc félkövér."""
-
-    def highlightBlock(self, text: str):
-        fmt = QTextCharFormat()
-        if text.startswith(("+++", "---", "diff ", "index ", "commit ")):
-            fmt.setFontWeight(QFont.Weight.Bold)
-        elif text.startswith("+"):
-            fmt.setForeground(color("ansi-green"))
-        elif text.startswith("-"):
-            fmt.setForeground(color("diag-error"))
-        elif text.startswith("@@"):
-            fmt.setForeground(color("menu-header"))
-        else:
-            return
-        self.setFormat(0, len(text), fmt)
-
-
-class DiffDialog(QDialog):
-    def __init__(self, title: str, text: str, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle(title)
-        self.resize(900, 640)
-        view = QPlainTextEdit(text)
-        view.setReadOnly(True)
-        view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        font = QFont("Monospace", 10)
-        font.setStyleHint(QFont.StyleHint.Monospace)
-        view.setFont(font)
-        self._highlighter = DiffHighlighter(view.document())
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.rejected.connect(self.reject)
-        layout = QVBoxLayout(self)
-        layout.addWidget(view)
-        layout.addWidget(buttons)
 
 
 class GitPanel(QWidget):
@@ -105,14 +68,25 @@ class GitPanel(QWidget):
         self.after_change: Callable[[str], None] = lambda _msg: None
         self.open_file: Callable[[Path], None] = lambda _p: None
         self.flash: Callable[[str], None] = lambda _msg: None
+        self.resolve_conflicts: Callable[[list[str]], None] = lambda _files: None
         self._stale = True
 
-        # --- commit
+        # --- commit: cím (kötelező, az üzenet első sora) + leírás (opcionális, üres sor után)
+        self.title_edit = QLineEdit()
+        self.title_edit.setObjectName("gitCommitTitle")
+        self.title_edit.setPlaceholderText("Cím (kötelező) – pl. Törölt fájl füle nyitva marad")
+        self.title_edit.setToolTip(
+            "A commit címe = az üzenet első sora; ez látszik a listákban a rövid azonosító "
+            "(pl. 81cba08) mellett. Enter: tovább a leírásra, Ctrl+Enter: Commit."
+        )
         self.message = QPlainTextEdit()
         self.message.setObjectName("gitCommitMessage")
-        self.message.setPlaceholderText("Commit üzenete… (Ctrl+Enter = Commit)")
-        self.message.setMaximumHeight(72)
-        QShortcut(QKeySequence("Ctrl+Return"), self.message, activated=self.do_commit)
+        self.message.setPlaceholderText("Leírás (opcionális)… (Ctrl+Enter = Commit)")
+        self.message.setToolTip("A commit tartalma: a cím alatt, üres sorral elválasztva kerül az üzenetbe.")
+        self.message.setMaximumHeight(64)
+        self.title_edit.returnPressed.connect(self.message.setFocus)
+        for field in (self.title_edit, self.message):
+            QShortcut(QKeySequence("Ctrl+Return"), field, activated=self.do_commit)
         self.commit_button = QPushButton("Commit")
         self.commit_button.setObjectName("gitCommitButton")
         self.commit_button.setToolTip("A kipipált változások commitolása (Ctrl+Enter)")
@@ -152,6 +126,15 @@ class GitPanel(QWidget):
         self.path_label.setObjectName("gitBranchPath")
         self.path_label.setWordWrap(True)
         self.path_label.setTextFormat(Qt.TextFormat.RichText)
+        # Áthozás (git merge) – fő művelet: az út előző ágából; a ▾ menüben bármelyik ágból
+        self.merge_button = QToolButton()
+        self.merge_button.setObjectName("gitMergeButton")
+        self.merge_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.merge_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.merge_menu = QMenu(self.merge_button)
+        self.merge_menu.setToolTipsVisible(True)
+        self.merge_button.setMenu(self.merge_menu)
+        self.merge_button.clicked.connect(self._merge_button_clicked)
         self.history_label = QLabel("Commitok")
         self.history_label.setObjectName("gitSectionTitle")
         self.history = QTreeWidget()
@@ -173,6 +156,7 @@ class GitPanel(QWidget):
         history_layout.setSpacing(2)
         history_layout.addWidget(self.path_title)
         history_layout.addWidget(self.path_label)
+        history_layout.addWidget(self.merge_button)
         history_layout.addSpacing(4)
         history_layout.addWidget(self.history_label)
         history_layout.addWidget(self.history)
@@ -191,6 +175,7 @@ class GitPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(6)
+        layout.addWidget(self.title_edit)
         layout.addWidget(self.message)
         layout.addLayout(buttons)
         layout.addWidget(self.notice)
@@ -220,7 +205,8 @@ class GitPanel(QWidget):
         self._stale = False
         root = self.root
         is_repo = root is not None and (root / ".git").exists()
-        for widget in (self.message, self.commit_button, self.snapshot_button, self.changes, self.history):
+        for widget in (self.title_edit, self.message, self.commit_button, self.snapshot_button, self.changes, self.history,
+                       self.merge_button):
             widget.setEnabled(is_repo)
         if not is_repo:
             self.notice.setText("Ez a projekt nem git repó. (Az állapotsor git-gombjával létrehozható.)")
@@ -272,6 +258,7 @@ class GitPanel(QWidget):
         else:
             self.path_label.setText(self._branch_html(self.branch or "?"))
             self.path_label.setToolTip("Nincs dev / preview / main ágszerkezet")
+        self._refresh_merge_button(root, branches, steps)
 
         # Commitok
         self.history.clear()
@@ -285,6 +272,184 @@ class GitPanel(QWidget):
             if info.subject.startswith("WIP:"):
                 item.setForeground(0, color("placeholder"))
             self.history.addTopLevelItem(item)
+
+    def _refresh_merge_button(self, root: Path, branches: list[str], steps) -> None:
+        """Áthozás gomb: félbemaradt merge-nél a megszakítás; egyébként az út előző
+        ágából (ha van új commitja) – a ▾ menüben bármelyik másik helyi ágból."""
+        self.merge_menu.clear()
+        if git_ops.operation(root):
+            unresolved = git_ops.unresolved_files(root)
+            source = git_ops.operation_source(root)
+            if unresolved:
+                self.merge_button.setText(f"Ütközések javítása ({len(unresolved)} fájl)")
+                self.merge_button.setToolTip(
+                    "Megnyitja az ütköző fájlokat; javítás után a szerkesztő fölötti "
+                    "sávban: Elfogad. A ▾ menüben: megszakítás."
+                )
+            else:
+                self.merge_button.setText("✔ Áthozás befejezése (commit)")
+                self.merge_button.setToolTip("Minden ütközés feloldva – az áthozás lezárása egy commitban")
+            self.merge_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+            abort = self.merge_menu.addAction(
+                "Kiválogatás megszakítása" if git_ops.operation(root) == "pick"
+                else "Áthozás megszakítása (git merge --abort)"
+            )
+            abort.triggered.connect(self.do_abort_merge)
+            self.notice.setText(
+                f"Áthozás folyamatban: {source} → {self.branch}."
+                + (f" Ütköző fájlok: {', '.join(unresolved)}." if unresolved
+                   else " Minden ütközés feloldva – befejezheted.")
+            )
+            self.notice.show()
+            self.merge_button.setEnabled(True)
+            return
+
+        current = self.branch
+        others = [b for b in branches if b != current]
+        counts = {b: (git_ops.ahead_count(root, b, current) if current else 0) or 0 for b in others}
+        pending = [b for b in others if counts[b]]
+        # Az út előző ága (pl. preview-n a dev) – ha van új commitja, az kerül előre
+        flow = next((s for s, t, c in steps if t == current and c and s in pending), None)
+
+        # Minden ághoz mindig két lehetőség: Összes (git merge, kérdés nélkül) /
+        # Kiválogatás egyesével (cherry-pick, a jelölőnégyzetes ablakkal)
+        if flow:
+            self._add_merge_actions(self.merge_menu, flow, counts[flow], current)
+        rest = [b for b in others if b != flow]
+        if flow and rest:
+            self.merge_menu.addSeparator()
+        for name in rest:
+            if counts[name]:
+                sub = self.merge_menu.addMenu(f"{name} → {current}   ({counts[name]} új commit)")
+                self._add_merge_actions(sub, name, counts[name], current)
+            else:
+                # Inaktív: a(z) <name> minden commitja már benne van az aktuális ágban
+                self.merge_menu.addAction(f"{name}   (nincs új – már áthozva)").setEnabled(False)
+
+        if flow:
+            self.merge_button.setText(f"⇣ Áthozás: {flow} → {current} ({counts[flow]})")
+            self.merge_button.setToolTip(
+                f"A(z) {flow} ág {counts[flow]} új commitja hozható át ide. Kattints: "
+                "összes (git merge) vagy kiválogatás egyesével (git cherry-pick). "
+                "Távoli tárolónál az összes áthozását hívják pull-nak."
+            )
+        elif pending:
+            self.merge_button.setText("⇣ Áthozás másik ágból…")
+            self.merge_button.setToolTip(
+                "Egy másik helyi ág új commitjainak áthozása ide: összes (git merge) vagy "
+                "kiválogatás egyesével (git cherry-pick). VSCode: Merge Branch… / Cherry Pick."
+            )
+        else:
+            self.merge_button.setText("⇣ Áthozás – nincs mit áthozni")
+            self.merge_button.setToolTip(
+                f"Minden helyi ág commitjai már benne vannak a(z) {current or '?'} ágban."
+            )
+        self.merge_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        # Inaktív (szürke), ha egyik ágból sincs mit áthozni
+        self.merge_button.setEnabled(bool(pending) and current is not None)
+
+    def _add_merge_actions(self, menu: QMenu, source: str, count: int, target: str) -> None:
+        everything = menu.addAction(f"Összes áthozása ({count} commit) – git merge")
+        everything.setToolTip(f"A(z) {source} ág minden új commitja egyszerre, egy „Áthozás” commitban")
+        everything.triggered.connect(lambda _c=False: self.do_merge(source, pick=False))
+        chosen = menu.addAction("Kiválogatás egyesével… – git cherry-pick")
+        chosen.setToolTip(f"Jelölőnégyzetes lista: csak a kiválasztott commitok jönnek át ide: {target}")
+        chosen.triggered.connect(lambda _c=False: self.do_merge(source, pick=True))
+        menu.setToolTipsVisible(True)
+
+    def _merge_button_clicked(self) -> None:
+        if git_ops.operation(self.root):
+            unresolved = git_ops.unresolved_files(self.root)
+            if unresolved:
+                self.resolve_conflicts(unresolved)
+            else:
+                self.do_finish_merge()
+
+    def do_merge(self, source: str, pick: bool) -> None:
+        """Összes → git merge, kérdés nélkül; kiválogatás → jelölőnégyzetes ablak, cherry-pick."""
+        root, target = self.root, self.branch
+        if root is None or not target or not self.before_git():
+            return
+        if not pick:
+            count = git_ops.ahead_count(root, source, target) or 0
+            state, out = git_ops.merge_into_current(root, source, target)
+            self._handle_operation_result(state, out, f"Áthozva: {source} → {target} ({count} commit)")
+            return
+        commits = git_ops.incoming_details(root, source)
+        if not commits:
+            self.flash(f"Nincs mit áthozni: a(z) {target} már tartalmazza a(z) {source} ágat")
+            return
+        own = [f for f in git_ops.BRANCH_OWN_FILES if (root / f).exists()]
+        dialog = MergeDialog(self, source, target, commits, own)
+        if dialog.exec() and dialog.selected:
+            state, out = git_ops.pick_commits(root, dialog.selected, source, target)
+            self._handle_operation_result(state, out, out)
+
+    def _handle_operation_result(self, state: str, out: str, success: str) -> None:
+        """Áthozás / kiválogatás eredménye: kész, nincs mit, ütközés vagy hiba."""
+        if state == "ok":
+            self.clear_message()
+            self._result(True, "", success)
+        elif state == "uptodate":
+            self.flash(out)
+        elif state == "conflict":
+            self._show_conflict(out.splitlines())
+        else:
+            self._result(False, out, "")
+
+    def _show_conflict(self, files: list[str]) -> None:
+        source = git_ops.operation_source(self.root)
+        picking = git_ops.operation(self.root) == "pick"
+        self.title_edit.setText(f"Áthozás: {source} → {self.branch}")
+        self.after_change(f"Áthozás ütközéssel: {source} → {self.branch}")
+        self.refresh()
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Áthozás – ütközés")
+        box.setText("Ezek a fájlok mindkét ágon változtak, a git nem tudta egyesíteni őket:\n\n"
+                    + "\n".join(files))
+        box.setInformativeText(
+            "<b>Javítás</b>: megnyitja a fájlokat; a <tt>&lt;&lt;&lt;&lt;&lt;&lt;&lt;</tt> / "
+            "<tt>=======</tt> / <tt>&gt;&gt;&gt;&gt;&gt;&gt;&gt;</tt> jelek mutatják a két "
+            "változatot. Rendezd, majd a szerkesztő fölötti sávban <b>Elfogad</b> – az "
+            "utolsó fájl után az áthozás magától folytatódik / befejeződik.<br><br>"
+            + ("<b>Megszakítás</b>: minden visszaáll a kiválogatás előtti állapotra "
+               "(a már átvitt commitok is)." if picking else
+               "<b>Megszakítás</b> (git merge --abort): minden visszaáll az áthozás előtti állapotra.")
+        )
+        fix = box.addButton("Javítás", QMessageBox.ButtonRole.AcceptRole)
+        abort = box.addButton("Megszakítás", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("Később", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(fix)
+        box.exec()
+        if box.clickedButton() is fix:
+            self.resolve_conflicts(files)
+        elif box.clickedButton() is abort:
+            self.do_abort_merge()
+
+    def do_finish_merge(self) -> None:
+        if not self.before_git():
+            return
+        state, out = git_ops.finish_operation(self.root)
+        self._handle_operation_result(state, out, out)
+
+    def do_abort_merge(self) -> None:
+        if not self.before_git():
+            return
+        picking = git_ops.operation(self.root) == "pick"
+        reply = QMessageBox.question(
+            self, "Áthozás megszakítása",
+            ("Megszakítsam a félbemaradt kiválogatást?\n\nMinden visszaáll a kiválogatás "
+             "előtti állapotra (a már átvitt commitok is)." if picking else
+             "Megszakítsam a félbemaradt áthozást? (git merge --abort)\n\n"
+             "Minden visszaáll az áthozás előtti állapotra."),
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        ok, out = git_ops.abort_operation(self.root)
+        if ok:
+            self.clear_message()
+        self._result(ok, out, "Áthozás megszakítva – minden visszaállt")
 
     def _branch_html(self, name: str) -> str:
         return f"<b>{name}</b>" if name == self.branch else name
@@ -310,21 +475,43 @@ class GitPanel(QWidget):
             QMessageBox.warning(self, "Git", output or "Ismeretlen hiba")
         self.refresh()
 
+    def clear_message(self) -> None:
+        self.title_edit.clear()
+        self.message.clear()
+
+    def commit_message(self) -> str:
+        """Cím + (üres sor) + leírás – a git commitüzenet szokásos felépítése."""
+        title = self.title_edit.text().strip()
+        body = self.message.toPlainText().strip()
+        return f"{title}\n\n{body}" if body else title
+
     def do_commit(self):
-        message = self.message.toPlainText().strip()
-        if not message:
-            self.message.setFocus()
-            self.flash("Írj commit üzenetet")
+        if git_ops.operation(self.root) == "pick":
+            # Kiválogatás közben a commit az eredeti címmel/leírással megy, és folytatódik a sor
+            self.do_finish_merge()
             return
+        if not self.title_edit.text().strip():
+            self.title_edit.setFocus()
+            self.flash("A commit címe kötelező")
+            return
+        message = self.commit_message()
         paths = self._checked_paths()
         if not paths:
             self.flash("Nincs kipipált változás")
             return
         if not self.before_git():
             return
+        marked = [p for p in paths if git_ops.file_has_markers(self.root, p)]
+        if marked:
+            QMessageBox.warning(
+                self, "Ütközésjelek a fájlban",
+                "Ezekben még vannak <<<<<<< / >>>>>>> ütközésjelek, így nem commitolom őket:\n\n"
+                + "\n".join(marked) + "\n\nJavítsd őket (Ütközések javítása), vagy vedd ki a pipát.",
+            )
+            return
         ok, out = git_ops.commit(self.root, message, paths)
         if ok:
-            self.message.clear()
+            self.clear_message()
         self._result(ok, out, f"Commit kész: {message.splitlines()[0]}")
 
     def do_snapshot(self):
@@ -338,7 +525,23 @@ class GitPanel(QWidget):
 
     def _show_change_diff(self, item: QListWidgetItem):
         change = item.data(PATH_ROLE)
-        DiffDialog(f"Változások – {change.path}", git_ops.working_diff(self.root, change.path), self).exec()
+        root = self.root
+        old_path = change.old_path or change.path
+        status = {"?": "A"}.get(change.status, change.status if change.status in "ADR" else "M")
+
+        def load(_f):
+            full = root / change.path
+            try:
+                new = full.read_text(encoding="utf-8", errors="replace") if full.is_file() else None
+            except OSError:
+                new = None
+            return git_ops.file_at(root, "HEAD", old_path), new
+
+        ChangesDialog(
+            self, f"Változások – {change.path}", git_ops.working_diff(root, change.path),
+            [git_ops.FileChange(status, change.path, old_path)], load,
+            "Utolsó commit (HEAD)", "Munkamappa (mentett állapot)", start_on_compare=True,
+        ).exec()
 
     def _changes_menu(self, pos):
         item = self.changes.itemAt(pos)
@@ -365,7 +568,21 @@ class GitPanel(QWidget):
         self._result(ok, out, f"Elvetve: {change.path}")
 
     def _show_commit(self, sha: str):
-        DiffDialog(f"Commit {sha[:7]}", git_ops.show(self.root, sha), self).exec()
+        root = self.root
+        parent = git_ops.commit_parent(root, sha)
+        note = ""
+        if git_ops.is_merge_commit(root, sha):
+            note = (
+                f"<b>Összefésülő (merge) commit.</b> A bal oldal a célág áthozás előtti állapota "
+                f"(első szülő, {parent[:7]}), a jobb az áthozás utáni – így az látszik, mi jött át."
+            )
+        ChangesDialog(
+            self, f"Commit {sha[:7]}", git_ops.commit_summary(root, sha),
+            git_ops.changed_files(root, parent, sha),
+            lambda f: (git_ops.file_at(root, parent, f.old_path), git_ops.file_at(root, sha, f.path)),
+            f"Előtte ({parent[:7]})" if parent else "Előtte (üres – ez az első commit)",
+            f"Utána ({sha[:7]})", note=note,
+        ).exec()
 
     def _history_menu(self, pos):
         item = self.history.itemAt(pos)

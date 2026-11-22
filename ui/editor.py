@@ -46,6 +46,9 @@ class CodeEditor(QPlainTextEdit):
     def __init__(self, file_path: Path, parent=None):
         super().__init__(parent)
         self.file_path = file_path
+        # A fájl nem létezik a lemezen (törölve / ágváltás után ezen az ágon nincs);
+        # a fül ilyenkor áthúzva, pirosan látszik (ui/tabs.py)
+        self.file_missing = False
         self._diag_ranges = []
         self._last_diagnostics: list | None = None
         self._sources: dict[str, list] = {"python": [], "ruff": []}

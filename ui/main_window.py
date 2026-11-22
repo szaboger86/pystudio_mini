@@ -33,9 +33,11 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_NAME
-from ui import view_prefs
+from ui import git_ops, view_prefs
 from ui.about_dialog import AboutDialog
+from ui.branch_switch_dialog import BranchSwitchDialog
 from ui.color_scheme import themed_icon
+from ui.conflict_bar import ConflictBar
 from ui.desktop import open_path, show_in_folder
 from ui.editor import CodeEditor
 from ui.git import (
@@ -66,6 +68,7 @@ from ui.settings import (
     TOOLBAR_STYLES,
     SettingsDialog,
     app_settings,
+    branch_switch_mode,
     external_terminal,
     run_mode,
     toolbar_style,
@@ -244,6 +247,7 @@ class MiniIDE(QMainWindow):
         self.git_panel.after_change = self._after_git_panel_change
         self.git_panel.open_file = self.open_file
         self.git_panel.flash = self._flash
+        self.git_panel.resolve_conflicts = self.resolve_conflicts
         self.project_tree.add_view(self.git_panel, "Git")
         # F2 / Delete a fában (csak ott, a szerkesztőben a Delete törlés marad)
         for shortcut, slot in (("F2", self.rename_path), ("Del", self.delete_path)):
@@ -257,13 +261,25 @@ class MiniIDE(QMainWindow):
         self.tabs.tabCloseRequested.connect(self._close_tab)
         self.tabs.currentChanged.connect(lambda _i: self._update_cursor_label())
         self.tabs.currentChanged.connect(lambda _i: self._update_preview_source())
+        self.tabs.currentChanged.connect(lambda _i: self._update_conflict_bar())
+
+        # Ütközéssáv a fülek fölött (áthozás közben, ütköző fájlnál)
+        self.conflict_bar = ConflictBar()
+        self.conflict_bar.accept_clicked.connect(self.accept_conflict)
+        self.conflict_bar.abort_clicked.connect(lambda: self.git_panel.do_abort_merge())
+        editor_box = QWidget()
+        editor_box_layout = QVBoxLayout(editor_box)
+        editor_box_layout.setContentsMargins(0, 0, 0, 0)
+        editor_box_layout.setSpacing(0)
+        editor_box_layout.addWidget(self.conflict_bar)
+        editor_box_layout.addWidget(self.tabs, 1)
 
         # Élő előnézet (Markdown / HTML) a szerkesztő mellett; alapból rejtett
         self.preview = PreviewPanel()
         self.preview.file_link_clicked.connect(self.open_path)
         self.preview.hide()
         self.editor_splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.editor_splitter.addWidget(self.tabs)
+        self.editor_splitter.addWidget(editor_box)
         self.editor_splitter.addWidget(self.preview)
         self.editor_splitter.setCollapsible(0, False)
         self.editor_splitter.setSizes([600, 400])
@@ -763,7 +779,10 @@ class MiniIDE(QMainWindow):
         inside = self.project_root is not None and is_within(path, self.project_root)
         project = self.project_root.name if inside else "—"
         self.tabs.tabBar().setTabData(idx, sub)
-        self.tabs.setTabToolTip(idx, f"{path}\nProjekt: {project}")
+        tip = f"{path}\nProjekt: {project}"
+        if editor.file_missing:
+            tip += "\n\nA fájl nem létezik (törölve, vagy ezen az ágon nincs).\nMentéssel újra létrehozhatod."
+        self.tabs.setTabToolTip(idx, tip)
         # A QTabBar gyorsítótárazza a fülméreteket; ez kikényszeríti az újraszámolást
         bar = self.tabs.tabBar()
         bar.setIconSize(bar.iconSize())
@@ -779,8 +798,14 @@ class MiniIDE(QMainWindow):
     def _update_tab_title(self, editor: CodeEditor):
         idx = self.tabs.indexOf(editor)
         if idx != -1:
+            # Törölt fájl (pl. ágváltás után ezen az ágon nincs): a fül áthúzva, pirosan
+            missing = not editor.file_path.exists()
+            changed = missing != editor.file_missing
+            editor.file_missing = missing
             mark = " *" if editor.is_dirty else ""
             self.tabs.setTabText(idx, f"{editor.file_path.name}{mark}")
+            if changed:
+                self._apply_tab_info(idx)
 
     def _update_cursor_label(self):
         editor = self.tabs.currentWidget()
@@ -797,6 +822,8 @@ class MiniIDE(QMainWindow):
         if not isinstance(editor, CodeEditor):
             return False
         try:
+            # Törölt fájl mentése: a mappája is eltűnhetett (pl. ágváltás után)
+            editor.file_path.parent.mkdir(parents=True, exist_ok=True)
             editor.file_path.write_text(editor.toPlainText(), encoding="utf-8")
             editor.is_dirty = False
             self._update_tab_title(editor)
@@ -1321,7 +1348,97 @@ class MiniIDE(QMainWindow):
 
     # ------------------------------------------------------------- Git
 
+    # ------------------------------------------------ ütközés feloldása (merge)
+
+    def _conflict_state(self) -> tuple[Path | None, list[str]]:
+        """(repó, még javítandó ütköző fájlok) – üres lista, ha nincs áthozás folyamatban."""
+        root = self.git.root
+        if root is None or not git_ops.operation(root):
+            return root, []
+        return root, git_ops.unresolved_files(root)
+
+    def _update_conflict_bar(self):
+        if not hasattr(self, "conflict_bar"):
+            return
+        root, remaining = self._conflict_state()
+        editor = self.tabs.currentWidget()
+        rel = None
+        if root is not None and isinstance(editor, CodeEditor) and is_within(editor.file_path, root):
+            rel = editor.file_path.relative_to(root.resolve()).as_posix()
+        if rel is None or rel not in git_ops.conflicted_files(root):
+            self.conflict_bar.hide()
+            return
+        _ok, target = run_git(root, "branch", "--show-current")
+        self.conflict_bar.show_for(
+            editor.file_path.name, git_ops.operation_source(root), target or "HEAD", max(1, len(remaining))
+        )
+
+    def resolve_conflicts(self, files: list[str] | None = None):
+        """Javítás: az ütköző fájlok megnyitása, a kurzor az első <<<<<<< sorra ugrik."""
+        root, remaining = self._conflict_state()
+        files = [f for f in (files or remaining) if f in remaining] or remaining
+        if root is None or not files:
+            self._update_conflict_bar()
+            return
+        for rel in reversed(files):  # a végén az első lesz elöl
+            self.open_file(root / rel)
+        editor = self.tabs.currentWidget()
+        if isinstance(editor, CodeEditor):
+            line = git_ops.first_conflict_line(editor.toPlainText())
+            if line:
+                editor.goto(line, 1)
+        self._update_conflict_bar()
+
+    def accept_conflict(self):
+        """Elfogad: mentés → maradt-e ütközésjel → git add → következő fájl, vagy befejezés."""
+        root = self.git.root
+        editor = self.tabs.currentWidget()
+        if root is None or not isinstance(editor, CodeEditor):
+            return
+        text = editor.toPlainText()
+        if git_ops.has_conflict_markers(text):
+            line = git_ops.first_conflict_line(text)
+            if line:
+                editor.goto(line, 1)
+            QMessageBox.warning(
+                self, "Még van ütközésjel",
+                "A fájlban még vannak <<<<<<< / >>>>>>> jelek.\n\n"
+                "Hagyd meg a jó változatot (vagy mindkettőt), és töröld a jelölő sorokat "
+                "(<<<<<<<, =======, >>>>>>>), aztán újra Elfogad.",
+            )
+            return
+        if editor.is_dirty and not self.save_current_file():
+            return
+        rel = editor.file_path.relative_to(root.resolve()).as_posix()
+        ok, out = git_ops.mark_resolved(root, rel)
+        if not ok:
+            QMessageBox.warning(self, "Elfogadás nem sikerült", out)
+            return
+
+        remaining = git_ops.unresolved_files(root)
+        if remaining:
+            self._flash(f"Elfogadva: {editor.file_path.name} – még {len(remaining)} ütköző fájl")
+            self.git.refresh()
+            self.resolve_conflicts(remaining)
+            return
+        state, out = git_ops.finish_operation(root)
+        if state == "conflict":
+            # Kiválogatásnál a következő commit is ütközhet: azt is javítani kell
+            self.git.refresh()
+            self.git_panel.refresh()
+            self._after_branch_change("Elfogadva – a következő commit is ütközik")
+            self.resolve_conflicts(out.splitlines())
+            return
+        if state != "ok":
+            QMessageBox.warning(self, "Az áthozás folytatása nem sikerült", out)
+            self._update_conflict_bar()
+            return
+        self.git_panel.clear_message()
+        self.conflict_bar.hide()
+        self._after_git_panel_change(f"{out} – minden ütközés feloldva")
+
     def _on_git_info(self, info: GitInfo | None):
+        self._update_conflict_bar()
         if hasattr(self, "git_panel"):
             branch = info.branch if info else None
             if self.git_panel.root != self.git.root:
@@ -1430,13 +1547,25 @@ class MiniIDE(QMainWindow):
         ]
         if not dirty:
             return True
-        names = "\n".join(f"  • {ed.file_path.name}" for ed in dirty)
+        names = "\n".join(f"  • {ed.file_path.name}   ({self._location_label(ed.file_path)})" for ed in dirty)
         reply = QMessageBox.question(
             self,
             "Nem mentett fájlok",
-            f"Ágváltás előtt mentsem a módosított fájlokat?\n\n{names}",
-            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Cancel,
+            "Ezeknek a füleknek a tartalma a szerkesztőben eltér a lemezen lévőtől "
+            "(a fülön * jelzi). A git – és a commit – csak a mentett állapotot látja, ezért "
+            f"ezek a változások még nincsenek commitolva:\n\n{names}\n\n"
+            "Mentés: lemezre írja őket (utána a Változások között látszanak).\n"
+            "Elvetés: a szerkesztő visszatölti a lemezen lévő változatot.",
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
         )
+        if reply == QMessageBox.StandardButton.Discard:
+            for editor in dirty:
+                if editor.file_path.exists():
+                    editor.reload_from_disk()
+                editor.is_dirty = False
+            return True
         if reply != QMessageBox.StandardButton.Save:
             return False
         for editor in dirty:
@@ -1446,20 +1575,127 @@ class MiniIDE(QMainWindow):
         return True
 
     def switch_branch(self, branch: str):
+        """Ágváltás. A nem commitolt változások kezelése a Beállítások → Git szerint:
+        vscode (alap) / ask / autostash – a fogalmakat lásd: ui/git_ops.py."""
         root = self.git.root
         if root is None or not self._save_all_before_git():
             return
-        ok, output = run_git(root, "switch", branch)
+        current = (self.git.info.branch if self.git.info else None) or "HEAD"
+        dirty = len(git_ops.changes(root))
+        mode = branch_switch_mode()
+
+        if dirty and mode == "autostash":
+            ok, out = git_ops.stash_and_switch(root, current, branch)
+            note = f"{dirty} változás félretéve a(z) {current} ághoz (git stash)"
+        elif dirty and mode == "ask":
+            ok, out, note = self._switch_with_choice(root, current, branch, dirty, conflict="")
+        else:
+            ok, out = git_ops.switch(root, branch)
+            note = (f"{dirty} nem commitolt változás átjött a(z) {current} ágról (git switch)"
+                    if dirty and ok else "")
+            if not ok and dirty:
+                # Ütközés: a VSCode itt kérdez (Stash & Checkout / Migrate / Force)
+                ok, out, note = self._switch_with_choice(root, current, branch, dirty, conflict=out)
+
+        if not ok:
+            if out:
+                QMessageBox.warning(
+                    self, "Ágváltás nem sikerült",
+                    f"Nem sikerült átváltani erre: {branch}\n\n{out}",
+                )
+            return
+        if out:  # sikerült, de van mit jelezni (pl. Migrate utáni ütközés)
+            QMessageBox.information(self, "Ágváltás", out)
+
+        note = "; ".join(filter(None, [note, self._restore_stash_for(root, branch, mode)]))
+        self._after_branch_change(f"Átváltva: {branch}" + (f" – {note}" if note else ""))
+
+    def _switch_with_choice(
+        self, root: Path, current: str, branch: str, dirty: int, conflict: str
+    ) -> tuple[bool, str, str]:
+        """Kérdés: mi legyen a nem commitolt változásokkal? (siker, üzenet, állapotsor-szöveg).
+        Mégse esetén (False, "", "")."""
+        if conflict:
+            text = (
+                f"A(z) <b>{current}</b> ágon {dirty} nem commitolt változás van, és ezek "
+                f"ütköznének a(z) <b>{branch}</b> ág fájljaival – ezért a git nem vált át magától."
+            )
+        else:
+            text = (
+                f"A(z) <b>{current}</b> ágon {dirty} nem commitolt változás van. "
+                f"Mi legyen velük, ha átváltasz erre: <b>{branch}</b>?"
+            )
+        options = []
+        if not conflict:
+            options.append((
+                "carry", "Viszem magammal (git switch)",
+                "A git alapviselkedése: a változások az új ágon folytatódnak.",
+            ))
+        options += [
+            ("stash", "Félretétel és váltás (Stash & Checkout)",
+             (f"A változások a félretevő tárolóba (git stash) kerülnek; ha visszajössz "
+             f"a(z) {current} ágra, visszakapod őket.")),
+            ("migrate", "Változások átvitele (Migrate Changes)",
+             "Félreteszi, átvált, és az új ágon visszarakja (git stash → switch → stash pop)."),
+            ("force", "Eldobás és váltás (Force Checkout)",
+             ("A változások eltűnnek a munkamappából (biztonságból egy „eldobva” stash-be "
+             "kerülnek).")),
+        ]
+        dialog = BranchSwitchDialog(
+            self, text, options, default_key="stash" if conflict else "carry", details=conflict
+        )
+        dialog.exec()
+        chosen = dialog.choice
+
+        if chosen == "carry":
+            ok, out = git_ops.switch(root, branch)
+            if not ok:  # mégis ütközik: kérdezzünk újra, már az ütközés ismeretében
+                return self._switch_with_choice(root, current, branch, dirty, conflict=out)
+            return True, "", f"{dirty} változás átjött a(z) {current} ágról (git switch)"
+        if chosen == "stash":
+            ok, out = git_ops.stash_and_switch(root, current, branch)
+            return ok, out, f"{dirty} változás félretéve a(z) {current} ághoz (git stash)"
+        if chosen == "migrate":
+            ok, out = git_ops.migrate_and_switch(root, current, branch)
+            return ok, out, f"{dirty} változás átvive (Migrate Changes)"
+        if chosen == "force":
+            sure = QMessageBox.warning(
+                self, "Eldobás és váltás (Force Checkout)",
+                f"A(z) {dirty} nem commitolt változás eltűnik a munkamappából.\n\n"
+                "Biztonságból a PyStudio egy „eldobva” stash-be teszi őket, így szükség "
+                "esetén a terminálból visszahozhatók (git stash list → git stash pop).",
+                QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+            )
+            if sure != QMessageBox.StandardButton.Discard:
+                return False, "", ""
+            ok, out = git_ops.force_switch(root, current, branch)
+            return ok, out, f"{dirty} változás eldobva (Force Checkout, stash-ben megvan)"
+        return False, "", ""
+
+    def _restore_stash_for(self, root: Path, branch: str, mode: str) -> str:
+        """Ha erre az ágra van PyStudio által félretett munka: autostash módban magától,
+        egyébként kérdésre visszakerül (git stash pop). Az állapotsor-szöveget adja vissza."""
+        ref = git_ops.find_stash(root, branch)
+        if ref is None:
+            return ""
+        if mode != "autostash":
+            reply = QMessageBox.question(
+                self, "Félretett változások",
+                f"Erre az ágra ({branch}) korábban félretett változások vannak (git stash).\n\n"
+                "Visszahozzam őket? (git stash pop)",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return "a félretett változások a stash-ben maradtak"
+        ok, out = git_ops.stash_pop(root, ref)
         if not ok:
             QMessageBox.warning(
-                self,
-                "Ágváltás nem sikerült",
-                f"Nem sikerült átváltani erre: {branch}\n\n{output}\n\n"
-                "Tipp: ha a nem commitolt módosítások ütköznek, előbb commitold "
-                "vagy tedd félre őket (git stash) a terminálban.",
+                self, "Visszahozás ütközéssel",
+                f"A félretett változások visszarakása (git stash pop) ütközött:\n\n{out}\n\n"
+                "Az ütköző fájlokban <<<<<<< / >>>>>>> jelek vannak; a stash megmaradt.",
             )
-            return
-        self._after_branch_change(f"Átváltva: {branch}")
+            return "a visszahozás ütközött"
+        return "félretett változások visszahozva (git stash pop)"
 
     def create_branch(self):
         root = self.git.root
@@ -1521,22 +1757,24 @@ class MiniIDE(QMainWindow):
             )
 
     def _after_branch_change(self, message: str):
-        """Ágváltás után a nyitott fájlok a lemezről újratöltődnek; ami eltűnt, bezárul."""
-        reloaded, closed = 0, []
+        """Ágváltás után a nyitott fájlok a lemezről újratöltődnek. Ami ezen az ágon nem
+        létezik, az – a VSCode-hoz hasonlóan – nyitva marad, áthúzott piros füllel;
+        mentéssel újra létrehozható, visszaváltáskor pedig magától visszaáll."""
+        reloaded, missing = 0, []
         for i in reversed(range(self.tabs.count())):
             editor = self.tabs.widget(i)
             if not isinstance(editor, CodeEditor):
                 continue
             if not editor.file_path.exists():
-                closed.append(editor.file_path.name)
-                self._close_tab(i)
+                missing.append(editor.file_path.name)
             elif editor.reload_from_disk():
                 reloaded += 1
+            self._update_tab_title(editor)
         extra = []
         if reloaded:
             extra.append(f"{reloaded} fájl újratöltve")
-        if closed:
-            extra.append(f"bezárva (ezen az ágon nincs): {', '.join(closed)}")
+        if missing:
+            extra.append(f"ezen az ágon nincs (áthúzva): {', '.join(missing)}")
         self._flash(message + (" – " + "; ".join(extra) if extra else ""), 8000)
         self.git.refresh()
 

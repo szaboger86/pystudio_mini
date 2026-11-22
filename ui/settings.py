@@ -5,7 +5,8 @@
 Alkalmazásbeállítások (QSettings) és a Beállítások ablak.
 
 Felépítés (a Pénzügyi Napló Beállítások ablakának mintájára):
-- Bal oldalon kategóriagombok (Általános, Megjelenés, Futtatás).
+- Bal oldalon kategóriagombok (Általános, Megjelenés, Futtatás, Git).
+- A Megjelenés oldal fülekre oszlik: Általános / Színek / Git nézet.
 - Jobb oldalon QStackedWidget mutatja az aktuális beállítási oldalt:
   oldalcím, rövid leírás, szakaszcímek.
 - A változások azonnal érvényesek; az ablak alján csak „Bezárás” gomb van.
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSpinBox,
     QStackedWidget,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -58,6 +60,28 @@ TOOLBAR_STYLES = {
 }
 DEFAULT_TOOLBAR_STYLE = "beside"
 
+# Ágváltás, ha vannak nem commitolt változások (a "vscode" a VSCode viselkedése)
+SWITCH_MODES = {
+    "vscode": ("VSCode-szerű (alapértelmezett)",
+               ("A változások jönnek az új ágra (git switch). Ha ütköznének, kérdez: "
+               "Stash & Checkout / Migrate Changes / Force Checkout.")),
+    "ask": ("Mindig kérdezzen",
+            "Ha van nem commitolt változás, minden ágváltás előtt választhatsz."),
+    "autostash": ("Ágonkénti automatikus félretétel (auto-stash)",
+                  ("Minden ág megtartja a saját félbehagyott munkáját: váltáskor stash-be "
+                  "kerül, visszaváltáskor magától visszajön.")),
+}
+DEFAULT_SWITCH_MODE = "vscode"
+
+# Git nézet – a commit megtekintése ablak fülei (Összesítés / Összehasonlítás)
+TAB_WIDTHS = {
+    "wide": ("Széles fülek – a kettő együtt kitölti a teljes szélességet",
+             "Mint egy kétfülű kapcsoló: egy fül az ablak fele."),
+    "narrow": ("Keskeny fülek – a felirat szélességéhez igazodnak",
+               "Mint a böngészőfülek; a fülsáv többi része üres marad."),
+}
+DEFAULT_TAB_WIDTH = "wide"
+
 
 def app_settings() -> QSettings:
     return QSettings(APP_ID, APP_ID)
@@ -71,6 +95,16 @@ def run_mode() -> str:
 def external_terminal() -> str | None:
     """A választott külső terminál programneve; None = automatikus."""
     return app_settings().value("run/external_terminal", "") or None
+
+
+def branch_switch_mode() -> str:
+    mode = app_settings().value("git/switch_mode", DEFAULT_SWITCH_MODE)
+    return mode if mode in SWITCH_MODES else DEFAULT_SWITCH_MODE
+
+
+def git_tab_width() -> str:
+    value = str(app_settings().value("git/tab_width", DEFAULT_TAB_WIDTH))
+    return value if value in TAB_WIDTHS else DEFAULT_TAB_WIDTH
 
 
 def toolbar_style_key() -> str:
@@ -135,10 +169,12 @@ class SettingsDialog(QDialog):
         self.general_btn = self._create_category_button("Általános", "general")
         self.appearance_btn = self._create_category_button("Megjelenés", "appearance")
         self.run_btn = self._create_category_button("Futtatás", "run")
+        self.git_btn = self._create_category_button("Git", "git")
 
         layout.addWidget(self.general_btn)
         layout.addWidget(self.appearance_btn)
         layout.addWidget(self.run_btn)
+        layout.addWidget(self.git_btn)
         layout.addStretch(1)
         return sidebar
 
@@ -167,8 +203,11 @@ class SettingsDialog(QDialog):
             ("general", self._build_general_page()),
             ("appearance", self._build_appearance_page()),
             ("run", self._build_run_page()),
+            ("git", self._build_git_page()),
         ):
-            self._page_index[key] = self.stack.addWidget(self._scrollable(page))
+            # A Megjelenés oldalon a fülek tartalma görget külön-külön
+            holder = page if key == "appearance" else self._scrollable(page)
+            self._page_index[key] = self.stack.addWidget(holder)
         layout.addWidget(self.stack)
 
         button_row = QHBoxLayout()
@@ -277,18 +316,35 @@ class SettingsDialog(QDialog):
         layout.addWidget(self._create_page_title("Megjelenés"))
         layout.addWidget(
             self._create_description_label(
-                "Az alkalmazás kinézetével és eszköztárával kapcsolatos beállítások. "
-                "A változások azonnal érvényesek."
+                "Az alkalmazás kinézetével kapcsolatos beállítások. A változások azonnal érvényesek."
             )
         )
+        tabs = QTabWidget()
+        tabs.setObjectName("settingsTabs")
+        tabs.setDocumentMode(True)
+        for title, builder in (
+            ("Általános", self._build_appearance_general),
+            ("Színek", self._build_appearance_colors),
+            ("Git nézet", self._build_appearance_git),
+        ):
+            tab, tab_layout = self._new_page()
+            tab_layout.setContentsMargins(4, 10, 4, 0)
+            builder(tab, tab_layout)
+            tab_layout.addStretch(1)
+            tabs.addTab(self._scrollable(tab), title)
+        layout.addWidget(tabs, 1)
+        return page
 
+    def _build_appearance_general(self, page: QWidget, layout: QVBoxLayout) -> None:
         layout.addWidget(self._create_section_title("Eszköztár"))
         for radio in self._radio_group(
             page, TOOLBAR_STYLES, toolbar_style_key(),
             lambda key: self._set("appearance/toolbar_style", key),
         ):
             layout.addWidget(radio)
+        self._build_font_section(page, layout)
 
+    def _build_appearance_colors(self, page: QWidget, layout: QVBoxLayout) -> None:
         layout.addWidget(self._create_section_title("Téma"))
         theme_combo = QComboBox()
         theme_combo.setObjectName("settingsComboBox")
@@ -313,8 +369,6 @@ class SettingsDialog(QDialog):
         scheme_row.addStretch(1)
         layout.addLayout(scheme_row)
 
-        self._build_font_section(page, layout)
-
         layout.addWidget(self._create_section_title("Kódszerkesztő színei"))
         layout.addWidget(
             self._create_description_label(
@@ -328,8 +382,23 @@ class SettingsDialog(QDialog):
         ):
             layout.addWidget(radio)
 
-        layout.addStretch(1)
-        return page
+    def _build_appearance_git(self, page: QWidget, layout: QVBoxLayout) -> None:
+        layout.addWidget(self._create_section_title("Commit megtekintése – fülek"))
+        layout.addWidget(
+            self._create_description_label(
+                "Git panel → Commitok → jobb klikk → Megtekintés: az Összesítés és az "
+                "Összehasonlítás fül szélessége. A következő megnyitáskor érvényes."
+            )
+        )
+        radios = self._radio_group(
+            page, TAB_WIDTHS, git_tab_width(),
+            lambda key: self._set("git/tab_width", key, appearance=False),
+        )
+        for radio, (_label, hint) in zip(radios, TAB_WIDTHS.values(), strict=True):
+            layout.addWidget(radio)
+            note = self._create_description_label(hint)
+            note.setContentsMargins(26, 0, 0, 4)
+            layout.addWidget(note)
 
     def _build_font_section(self, page: QWidget, layout: QVBoxLayout) -> None:
         """Betűtípus a kódszerkesztőhöz és a terminálhoz (csak fix szélességűek)."""
@@ -413,6 +482,59 @@ class SettingsDialog(QDialog):
                 "és a külső terminál nyitásához használatos."
             )
         )
+
+        layout.addStretch(1)
+        return page
+
+    def _build_git_page(self) -> QWidget:
+        page, layout = self._new_page()
+        layout.addWidget(self._create_page_title("Git"))
+        layout.addWidget(
+            self._create_description_label(
+                "A PyStudio Mini csak helyi git-műveleteket végez (nincs push / pull)."
+            )
+        )
+
+        layout.addWidget(self._create_section_title("Ágváltás nem commitolt változásokkal"))
+        layout.addWidget(
+            self._create_description_label(
+                "Mi történjen a még nem commitolt módosításokkal, ha másik ágra váltasz?"
+            )
+        )
+        for radio, (_label, text) in zip(
+            self._radio_group(
+                page, SWITCH_MODES, branch_switch_mode(),
+                lambda key: self._set("git/switch_mode", key, appearance=False),
+            ),
+            SWITCH_MODES.values(),
+            strict=True,
+        ):
+            layout.addWidget(radio)
+            hint = self._create_description_label(text)
+            hint.setContentsMargins(24, 0, 0, 4)
+            layout.addWidget(hint)
+
+        layout.addWidget(self._create_section_title("Fogalmak – így hívja a git és a VSCode"))
+        for term, text in (
+            ("Ágváltás (git switch / checkout)",
+             ("A munkamappa átáll a másik ág állapotára. A nem commitolt változások a git "
+             "alapviselkedése szerint VELED JÖNNEK az új ágra – ha nem ütköznek az ott "
+             "lévő fájlokkal. Ha ütköznek, a git megtagadja a váltást.")),
+            ("Félretétel (git stash)",
+             ("A változások egy félretevő tárolóba kerülnek, a munkamappa tiszta lesz. "
+             "Visszahozás: git stash pop. Lista: git stash list.")),
+            ("Félretétel és váltás (Stash & Checkout)",
+             ("Félreteszi a változásokat, aztán vált. A régi ágra visszatérve a PyStudio "
+             "felajánlja a visszahozásukat.")),
+            ("Változások átvitele (Migrate Changes)",
+             ("Félreteszi, átvált, majd az új ágon visszarakja a változásokat "
+             "(git stash → git switch → git stash pop) – akkor is, ha a sima váltás ütközne.")),
+            ("Eldobás és váltás (Force Checkout)",
+             ("A változások eltűnnek a munkamappából. A VSCode tényleg eldobja őket; a "
+             "PyStudio biztonságból mégis stash-be teszi („eldobva” címkével), így a "
+             "git stash list-ből visszahozhatók.")),
+        ):
+            layout.addWidget(self._create_description_label(f"<b>{term}</b><br>{text}"))
 
         layout.addStretch(1)
         return page

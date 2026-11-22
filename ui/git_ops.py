@@ -11,10 +11,19 @@ Git-műveletek a Git panelhez – kizárólag HELYI műveletek (nincs push / fet
   - branch_path():    a dev → preview → main út (hány commit vár a következő szintre)
   - revert / restore_file / reset_to: visszaállítások; a reset előtt mindig
     mentő ág készül (mentes/<ág>-<időpont>), így semmi nem vész el
+  - merge_into_current / abort_merge: áthozás egy másik helyi ágból (git merge;
+    távoli tárolónál ez lenne a pull); az app_version.py a célág sajátja marad
+  - incoming_details / pick_commits: csak a kijelölt commitok áthozása (git cherry-pick)
+  - operation / finish_operation / abort_operation: félbemaradt áthozás vagy kiválogatás
+  - switch / stash_and_switch / migrate_and_switch / force_switch: ágváltás
+    nem commitolt változásokkal (VSCode: Stash & Checkout, Migrate Changes,
+    Force Checkout); find_stash / stash_pop: a félretett munka visszahozása
 """
 
 from __future__ import annotations
 
+import json
+import re
 import time
 from dataclasses import dataclass
 from itertools import pairwise
@@ -80,6 +89,9 @@ def commit(root: Path, message: str, paths: list[str]) -> tuple[bool, str]:
     ok, out = run_git(root, "add", "-A", "--", *paths)
     if not ok:
         return False, out
+    if is_merging(root):
+        # Félbemaradt áthozás (merge) lezárása: a git itt nem enged részleges commitot
+        return run_git(root, "commit", "-m", message)
     return run_git(root, "commit", "-m", message, "--", *paths)
 
 
@@ -125,9 +137,14 @@ def history(root: Path, limit: int = 200) -> list[CommitInfo]:
 
 
 def ahead_count(root: Path, source: str, target: str) -> int | None:
-    """Hány commit van a source ágban, ami a target ágban még nincs."""
-    ok, out = run_git(root, "rev-list", "--count", f"{target}..{source}")
-    return int(out) if ok and out.isdigit() else None
+    """Hány commit van a source ágban, ami a target ágban még nincs. A már
+    kiválogatott (cherry-pick) commitokat nem számolja: sem az azonos változtatásúakat,
+    sem azokat, amiket a PyStudio vitt át (picked_commits)."""
+    ok, out = run_git(root, "rev-list", "--right-only", "--cherry-pick", f"{target}...{source}")
+    if not ok:
+        return None
+    picked = picked_commits(root, target)
+    return sum(1 for sha in out.split() if sha not in picked)
 
 
 def branch_path(root: Path, branches: list[str]) -> list[tuple[str, str, int | None]]:
@@ -142,9 +159,61 @@ def commit_files(root: Path, sha: str) -> list[str]:
     return [line for line in out.splitlines() if line] if ok else []
 
 
-def show(root: Path, sha: str) -> str:
-    ok, out = run_git(root, "show", "--stat", "--patch", "--format=fuller", sha)
+@dataclass
+class FileChange:
+    """Egy fájl változása két állapot között. status: A (új), M (módosult), D (törölt),
+    R (átnevezve), C (másolva). old_path csak átnevezésnél / másolásnál tér el."""
+
+    status: str
+    path: str
+    old_path: str
+
+
+def commit_parent(root: Path, sha: str) -> str | None:
+    """Az első szülő (merge commitnál: a célág előző állapota); a legelső commitnál None."""
+    ok, out = run_git(root, "rev-parse", "--verify", "--quiet", f"{sha}^1")
+    return out if ok and out else None
+
+
+def is_merge_commit(root: Path, sha: str) -> bool:
+    ok, out = run_git(root, "rev-parse", "--verify", "--quiet", f"{sha}^2")
+    return ok and bool(out)
+
+
+def commit_summary(root: Path, sha: str) -> str:
+    """Fejléc + fájlonkénti összesítés (merge commitnál az első szülőhöz képest)."""
+    ok, out = run_git(root, "show", "--stat", "--diff-merges=first-parent", "--format=fuller", sha)
     return out if ok else f"Hiba: {out}"
+
+
+def changed_files(root: Path, old: str | None, new: str) -> list[FileChange]:
+    """A két állapot között változott fájlok (old=None: a legelső commit)."""
+    args = ["diff-tree", "-r", "-M", "--name-status", "-z"]
+    args += [old, new] if old else ["--root", new]
+    ok, out = run_git(root, *args, strip=False)
+    if not ok:
+        return []
+    tokens = out.split("\0")
+    if tokens and len(tokens[0]) == 40 and not old:
+        tokens = tokens[1:]  # --root: az első elem maga a commit azonosítója
+    result, i = [], 0
+    while i < len(tokens) and tokens[i]:
+        status = tokens[i][0]
+        if status in "RC":
+            result.append(FileChange(status, tokens[i + 2], tokens[i + 1]))
+            i += 3
+        else:
+            result.append(FileChange(status, tokens[i + 1], tokens[i + 1]))
+            i += 2
+    return result
+
+
+def file_at(root: Path, rev: str | None, path: str) -> str | None:
+    """Egy fájl tartalma egy adott állapotban (nincs ilyen fájl / rev=None: None)."""
+    if rev is None:
+        return None
+    ok, out = run_git(root, "show", f"{rev}:{path}", strip=False)
+    return out if ok else None
 
 
 def working_diff(root: Path, path: str) -> str:
@@ -198,3 +267,423 @@ def reset_to(root: Path, branch: str | None, sha: str) -> tuple[bool, str]:
     if not ok:
         return False, out
     return True, backup
+
+
+# ------------------------------------------------------------------ ágváltás
+#
+# Fogalmak (a VSCode elnevezéseivel):
+#   git switch         – ágváltás; a nem commitolt változások JÖNNEK az új ágra
+#                        (ha nem ütköznek az ott lévő fájlokkal)
+#   git stash          – "félretevő tároló": a változások elmentődnek, a munkamappa
+#                        tiszta lesz; később visszahozhatók (git stash pop)
+#   Stash & Checkout   – félretétel, aztán váltás
+#   Migrate Changes    – félretétel, váltás, majd visszarakás az új ágon
+#   Force Checkout     – váltás a változások eldobásával (itt biztonságból
+#                        mégis stash-be kerülnek, így visszahozhatók)
+
+STASH_LABEL = "PyStudio – félretéve: "
+DISCARD_LABEL = "PyStudio – eldobva (Force Checkout): "
+
+
+def switch(root: Path, branch: str) -> tuple[bool, str]:
+    """Sikernél üres üzenet (a git a magával vitt fájlokat listázná ki), hibánál a git szövege."""
+    ok, out = run_git(root, "switch", branch)
+    return ok, "" if ok else out
+
+
+def stash_push(root: Path, message: str) -> tuple[bool, str]:
+    """Minden változás (a nem követett fájlokkal együtt) a stash-be."""
+    return run_git(root, "stash", "push", "--include-untracked", "-m", message)
+
+
+def find_stash(root: Path, branch: str) -> str | None:
+    """A(z) <branch> ágon PyStudio által félretett stash hivatkozása (pl. stash@{0})."""
+    ok, out = run_git(root, "stash", "list", "--format=%gd%x00%s")
+    if not ok:
+        return None
+    for line in out.splitlines():
+        ref, _, subject = line.partition("\0")
+        if subject.endswith(STASH_LABEL + branch):
+            return ref
+    return None
+
+
+def stash_pop(root: Path, ref: str) -> tuple[bool, str]:
+    """Visszarakás; ütközésnél a git megtartja a stash-t, a fájlokba ütközésjelek kerülnek."""
+    return run_git(root, "stash", "pop", ref)
+
+
+def stash_and_switch(root: Path, current: str, branch: str, label: str = STASH_LABEL) -> tuple[bool, str]:
+    """Stash & Checkout. Ha a váltás mégsem sikerül, a változások visszakerülnek."""
+    if not changes(root):
+        # Nincs mit félretenni (és így nem jön létre stash, amit tévedésből visszaraknánk)
+        return switch(root, branch)
+    ok, out = stash_push(root, label + current)
+    if not ok:
+        return False, f"A félretétel (git stash) nem sikerült:\n{out}"
+    ok, out = switch(root, branch)
+    if not ok:
+        stash_pop(root, "stash@{0}")
+        return False, out
+    return True, ""
+
+
+def migrate_and_switch(root: Path, current: str, branch: str) -> tuple[bool, str]:
+    """Migrate Changes: stash → switch → stash pop. (True, üzenet): ütközésnél is
+    átváltott, de az üzenet jelzi, hogy kézzel kell rendbe tenni."""
+    if not changes(root):
+        return switch(root, branch)
+    ok, out = stash_and_switch(root, current, branch)
+    if not ok:
+        return False, out
+    ok, out = stash_pop(root, "stash@{0}")
+    if not ok:
+        return True, (
+            "Átváltottam, de a változások visszarakása (git stash pop) ütközött:\n"
+            f"{out}\n\nAz ütköző fájlokban <<<<<<< / >>>>>>> jelek vannak; a félretett "
+            "változat megmaradt a stash-ben."
+        )
+    return True, ""
+
+
+def force_switch(root: Path, current: str, branch: str) -> tuple[bool, str]:
+    """Force Checkout – de semmi nem vész el: a változások egy "eldobva" stash-be kerülnek."""
+    return stash_and_switch(root, current, branch, label=DISCARD_LABEL)
+
+
+# ------------------------------------------------------------------ áthozás (merge)
+#
+# Áthozás = git merge: a másik ág új commitjai bekerülnek az aktuális ágba.
+# (Távoli tárolónál a "pull" ugyanez: fetch + merge. A PyStudio csak helyben dolgozik.)
+# VSCode-ban: "Git: Merge Branch…".
+#
+# Az ág-identitás fájlja (app_version.py) a CÉLÁG saját változata marad – így a
+# dev → preview → main úton minden ág megtartja a nevét, verzióját, csatornáját.
+
+BRANCH_OWN_FILES = ("app_version.py",)
+
+
+def is_merging(root: Path) -> bool:
+    ok, out = run_git(root, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+    return ok and bool(out)
+
+
+def conflicted_files(root: Path) -> list[str]:
+    ok, out = run_git(root, "diff", "--name-only", "--diff-filter=U")
+    return out.splitlines() if ok and out else []
+
+
+def incoming_commits(root: Path, source: str) -> list[str]:
+    """A source ág azon commitjai (rövid formában), amik az aktuális ágon még nincsenek."""
+    ok, out = run_git(root, "log", "--format=%h  %s", "--right-only", "--cherry-pick", f"HEAD...{source}")
+    return out.splitlines() if ok and out else []
+
+
+def _in_head(root: Path, path: str) -> bool:
+    return run_git(root, "cat-file", "-e", f"HEAD:{path}")[0]
+
+
+def merge_into_current(root: Path, source: str, target: str) -> tuple[str, str]:
+    """Áthozás: (állapot, üzenet). Állapot: "ok" | "uptodate" | "conflict" | "error".
+    Ütközésnél a merge félbe marad: a fájlokat rendbe kell tenni, majd Commit
+    (vagy abort_merge)."""
+    if changes(root):
+        return "error", ("Előbb commitold (vagy tedd félre) a nem commitolt változásokat – "
+                         "a git csak tiszta munkamappába hoz át.")
+    if not incoming_commits(root, source):
+        return "uptodate", f"Nincs mit áthozni: a(z) {target} ág már tartalmazza a(z) {source} ágat."
+
+    # --no-ff --no-commit: mindig merge commit lesz, és előtte még visszaállíthatjuk
+    # a célág saját fájljait
+    ok, out = run_git(root, "merge", "--no-ff", "--no-commit", source)
+    if not ok and not is_merging(root):
+        return "error", out
+
+    for path in BRANCH_OWN_FILES:
+        if _in_head(root, path):
+            run_git(root, "checkout", "HEAD", "--", path)  # ütközés esetén is a miénk
+
+    conflicts = conflicted_files(root)
+    if conflicts:
+        return "conflict", "\n".join(conflicts)
+    ok, out = run_git(root, "commit", "-m", f"Áthozás: {source} → {target}")
+    return ("ok", "") if ok else ("error", out)
+
+
+def abort_merge(root: Path) -> tuple[bool, str]:
+    """Félbemaradt áthozás megszakítása: minden visszaáll az áthozás előtti állapotra."""
+    return run_git(root, "merge", "--abort")
+
+
+# ------------------------------------------------------------ ütközés feloldása
+#
+# Ütközésnél a git mindkét változatot beírja a fájlba:
+#     <<<<<<< HEAD        ← az aktuális ág (ide hozunk át)
+#     ...
+#     =======
+#     ...
+#     >>>>>>> preview     ← a másik ág (ahonnan áthozunk)
+# Feloldás: a jelek közül megtartod, ami kell, a jeleket törlöd, majd "git add"
+# (= elfogadod). Ha minden fájl kész, a commit lezárja az áthozást.
+
+_CONFLICT_MARK_RE = re.compile(r"^(<<<<<<<|>>>>>>>)( |$)", re.MULTILINE)
+
+
+def has_conflict_markers(text: str) -> bool:
+    return _CONFLICT_MARK_RE.search(text) is not None
+
+
+def first_conflict_line(text: str) -> int | None:
+    """Az első <<<<<<< sor száma (1-től), vagy None."""
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.startswith("<<<<<<<"):
+            return number
+    return None
+
+
+def file_has_markers(root: Path, path: str) -> bool:
+    try:
+        return has_conflict_markers((root / path).read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return False
+
+
+def unresolved_files(root: Path) -> list[str]:
+    """Ütköző fájlok, amikben még ütközésjelek vannak (ezeket kell javítani)."""
+    return [f for f in conflicted_files(root) if file_has_markers(root, f)]
+
+
+def mark_resolved(root: Path, path: str) -> tuple[bool, str]:
+    """Elfogadás: a javított fájl feloldottnak jelölése (git add)."""
+    return run_git(root, "add", "--", path)
+
+
+def merge_source(root: Path) -> str:
+    """Melyik ágból hozunk át éppen (a MERGE_HEAD ágneve)."""
+    ok, out = run_git(root, "name-rev", "--name-only", "--refs=refs/heads/*", "MERGE_HEAD")
+    if not ok or not out or out == "undefined":
+        return "?"
+    return re.split(r"[~^]", out.removeprefix("heads/"))[0]
+
+
+def finish_merge(root: Path) -> tuple[bool, str]:
+    """Az áthozás befejezése: a feloldott fájlok elfogadása (git add) és a commit."""
+    remaining = unresolved_files(root)
+    if remaining:
+        return False, "Még vannak ütközésjelek ezekben: " + ", ".join(remaining)
+    for path in conflicted_files(root):
+        ok, out = mark_resolved(root, path)
+        if not ok:
+            return False, out
+    _ok, target = run_git(root, "branch", "--show-current")
+    return run_git(root, "commit", "-m", f"Áthozás: {merge_source(root)} → {target or 'HEAD'}")
+
+
+# ------------------------------------------------------- kiválogatás (cherry-pick)
+#
+# Kiválogatás = git cherry-pick: csak a kijelölt commitok MÁSOLATA kerül át (új
+# azonosítóval, de ugyanazzal a címmel, tartalommal és szerzővel). VSCode: "Cherry Pick".
+# A teljes áthozás (merge) ezzel szemben az ág minden commitját egyszerre hozza.
+#
+# Egyenként, --no-commit-tal hozzuk át őket, hogy a célág saját fájljai
+# (app_version.py) itt is megmaradjanak. A sor egy állapotfájlban van, így
+# ütközésnél a feloldás után onnan folytatódik.
+
+
+@dataclass
+class IncomingCommit:
+    sha: str
+    short: str
+    subject: str       # cím: az üzenet első sora
+    body: str          # tartalom: a további sorok (lehet üres)
+    when: str
+    is_merge: bool     # összefésülő commit – csak a teljes áthozással jön át
+
+
+def incoming_details(root: Path, source: str) -> list[IncomingCommit]:
+    """A source ág még át nem hozott commitjai, a legújabb elöl."""
+    fmt = "%H%x1f%h%x1f%s%x1f%b%x1f%at%x1f%P%x1e"
+    ok, out = run_git(root, "log", f"--format={fmt}", "--right-only", "--cherry-pick",
+                      f"HEAD...{source}", strip=False)
+    if not ok:
+        return []
+    _ok, current = run_git(root, "branch", "--show-current")
+    picked = picked_commits(root, current)
+    items = []
+    for record in out.split("\x1e"):
+        fields = record.strip("\n").split("\x1f")
+        if len(fields) != 6:
+            continue
+        sha, short, subject, body, at, parents = fields
+        if sha in picked:
+            continue
+        when = human_time(int(at)) if at.isdigit() else at
+        items.append(IncomingCommit(sha, short, subject, body.strip(), when, len(parents.split()) > 1))
+    return items
+
+
+def _picked_file(root: Path) -> Path:
+    return root / ".git" / "pystudio-picked.json"
+
+
+def picked_commits(root: Path, target: str) -> set[str]:
+    """A target ágra a PyStudio által már kiválogatott commitok (eredeti SHA-k).
+    Kell, mert ha a célág saját fájlja (app_version.py) kimaradt, a másolat nem
+    pontosan egyezik, és a git magától nem ismerné fel."""
+    try:
+        data = json.loads(_picked_file(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    return set(data.get(target, []))
+
+
+def _remember_picked(root: Path, target: str, sha: str) -> None:
+    try:
+        data = json.loads(_picked_file(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    data.setdefault(target, [])
+    if sha not in data[target]:
+        data[target].append(sha)
+    _picked_file(root).write_text(json.dumps(data), encoding="utf-8")
+
+
+def _forget_picked(root: Path, target: str, shas: list[str]) -> None:
+    try:
+        data = json.loads(_picked_file(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    data[target] = [s for s in data.get(target, []) if s not in shas]
+    _picked_file(root).write_text(json.dumps(data), encoding="utf-8")
+
+
+def _pick_state_file(root: Path) -> Path:
+    return root / ".git" / "pystudio-pick.json"
+
+
+def _load_pick(root: Path) -> dict | None:
+    try:
+        return json.loads(_pick_state_file(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _save_pick(root: Path, state: dict) -> None:
+    _pick_state_file(root).write_text(json.dumps(state), encoding="utf-8")
+
+
+def is_picking(root: Path) -> bool:
+    return _pick_state_file(root).exists()
+
+
+def operation(root: Path) -> str | None:
+    """Félbemaradt művelet: "merge" (áthozás), "pick" (kiválogatás) vagy None."""
+    if is_picking(root):
+        return "pick"
+    return "merge" if is_merging(root) else None
+
+
+def operation_source(root: Path) -> str:
+    state = _load_pick(root)
+    return state.get("source", "?") if state else merge_source(root)
+
+
+def _restore_own_files(root: Path) -> None:
+    for path in BRANCH_OWN_FILES:
+        if _in_head(root, path):
+            run_git(root, "checkout", "HEAD", "--", path)
+
+
+def _nothing_staged(root: Path) -> bool:
+    return run_git(root, "diff", "--cached", "--quiet")[0]
+
+
+def _commit_pick(root: Path, sha: str, state: dict) -> tuple[bool, str]:
+    """Az aktuális kiválogatott commit lezárása az eredeti üzenettel és szerzővel."""
+    if _nothing_staged(root):
+        # pl. csak az app_version.py-t módosította – az itt a célágé marad
+        state["skipped"].append(sha[:7])
+        state["picked_now"].append(sha)
+        _remember_picked(root, state["target"], sha)
+        return True, ""
+    ok, out = run_git(root, "commit", "--no-verify", "-C", sha)
+    if ok:
+        state["done"] += 1
+        state["picked_now"].append(sha)
+        _remember_picked(root, state["target"], sha)
+    return ok, out
+
+
+def _continue_picks(root: Path, state: dict) -> tuple[str, str]:
+    while state["queue"]:
+        sha = state["queue"].pop(0)
+        state["current"] = sha
+        _save_pick(root, state)
+        ok, out = run_git(root, "cherry-pick", "--no-commit", sha)
+        _restore_own_files(root)
+        if not ok and conflicted_files(root):
+            if unresolved_files(root):
+                return "conflict", "\n".join(unresolved_files(root))
+            # csak az app_version.py ütközött – az a miénk, mehet tovább
+            for path in conflicted_files(root):
+                mark_resolved(root, path)
+        elif not ok:
+            run_git(root, "reset", "--hard", "-q", "HEAD")  # csak ezt a félkész commitot dobja el
+            _pick_state_file(root).unlink(missing_ok=True)
+            return "error", f"A(z) {sha[:7]} commit nem hozható át:\n{out}"
+        ok, out = _commit_pick(root, sha, state)
+        if not ok:
+            _save_pick(root, state)
+            return "error", out
+    _pick_state_file(root).unlink(missing_ok=True)
+    summary = f"{state['done']} commit áthozva: {state['source']} → {state['target']}"
+    if state["skipped"]:
+        summary += f" (kihagyva, mert csak a célág saját fájljait érintette: {', '.join(state['skipped'])})"
+    return "ok", summary
+
+
+def pick_commits(root: Path, shas: list[str], source: str, target: str) -> tuple[str, str]:
+    """Kiválogatás: a megadott commitok áthozása (a sorrend: a legrégebbi előbb).
+    (állapot, üzenet); állapot: "ok" | "conflict" | "error"."""
+    if changes(root):
+        return "error", ("Előbb commitold (vagy tedd félre) a nem commitolt változásokat – "
+                         "a git csak tiszta munkamappába hoz át.")
+    _ok, start = run_git(root, "rev-parse", "HEAD")
+    state = {"source": source, "target": target, "start": start, "queue": list(shas),
+             "current": "", "done": 0, "skipped": [], "picked_now": []}
+    _save_pick(root, state)
+    return _continue_picks(root, state)
+
+
+def finish_operation(root: Path) -> tuple[str, str]:
+    """A félbemaradt áthozás / kiválogatás folytatása a feloldás után.
+    (állapot, üzenet); állapot: "ok" | "conflict" | "error"."""
+    if operation(root) == "merge":
+        source = merge_source(root)  # a commit után a MERGE_HEAD már nincs meg
+        ok, out = finish_merge(root)
+        return ("ok", f"Áthozás kész: {source}") if ok else ("error", out)
+    state = _load_pick(root)
+    if state is None:
+        return "error", "Nincs folyamatban áthozás."
+    remaining = unresolved_files(root)
+    if remaining:
+        return "error", "Még vannak ütközésjelek ezekben: " + ", ".join(remaining)
+    for path in conflicted_files(root):
+        mark_resolved(root, path)
+    ok, out = _commit_pick(root, state["current"], state)
+    if not ok:
+        return "error", out
+    return _continue_picks(root, state)
+
+
+def abort_operation(root: Path) -> tuple[bool, str]:
+    """Megszakítás: minden visszaáll az áthozás / kiválogatás előtti állapotra."""
+    state = _load_pick(root)
+    if state is None:
+        return abort_merge(root)
+    ok, out = run_git(root, "reset", "--hard", "-q", state["start"])
+    if ok:
+        # a megszakított körben átvitt commitok is visszavonódtak
+        _forget_picked(root, state["target"], state.get("picked_now", []))
+        _pick_state_file(root).unlink(missing_ok=True)
+    return ok, out
