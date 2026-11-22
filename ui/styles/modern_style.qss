@@ -360,9 +360,17 @@ QToolButton#gitMergeButton {
 }
 QToolButton#gitMergeButton:hover { background-color: #e3f2fd; }
 QToolButton#gitMergeButton:pressed { background-color: #bbdefb; }
+QToolButton#gitMergeButton:disabled { border-color: #ced4da; background: transparent; }
 QPushButton#gitCommitButton {
     background-color: #2c5aa0;
     color: #ffffff;
     border-color: #2c5aa0;
     font-weight: bold;
 }
+
+/* Ütközéssáv a szerkesztő fölött (áthozás közben, ütköző fájlnál) */
+QFrame#conflictBar {
+    background-color: #fff3cd;
+    border-bottom: 1px solid #e0b400;
+}
+QLabel#conflictBarLabel { color: #664d03; background: transparent; }
