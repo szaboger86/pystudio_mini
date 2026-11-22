@@ -11,6 +11,8 @@ from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
 from ui import view_prefs
 
+BUNDLED_RUFF = Path("/usr/lib/pystudio-mini/ruff")
+
 
 @functools.cache
 def ruff_command() -> list[str] | None:
@@ -18,7 +20,9 @@ def ruff_command() -> list[str] | None:
     1. az IDE saját Pythonjában lévő modul (fejlesztői .venv),
     2. a PATH-on lévő bináris,
     3. ~/.local/bin/ruff (pipx install ruff) – akkor is, ha a menüből indított
-       program PATH-jában nincs benne ez a mappa."""
+       program PATH-jában nincs benne ez a mappa,
+    4. a .deb csomaggal érkező bináris (/usr/lib/pystudio-mini/ruff – a Debianban
+       nincs Ruff-csomag, lásd packaging/deb/build_deb.sh)."""
     if importlib.util.find_spec("ruff") is not None:
         return [sys.executable, "-m", "ruff"]
     exe = shutil.which("ruff")
@@ -27,6 +31,8 @@ def ruff_command() -> list[str] | None:
     pipx_ruff = Path.home() / ".local" / "bin" / "ruff"
     if pipx_ruff.is_file() and os.access(pipx_ruff, os.X_OK):
         return [str(pipx_ruff)]
+    if BUNDLED_RUFF.is_file() and os.access(BUNDLED_RUFF, os.X_OK):
+        return [str(BUNDLED_RUFF)]
     return None
 
 

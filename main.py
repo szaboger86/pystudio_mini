@@ -47,6 +47,8 @@ def main():
         elif path.is_file():
             window.open_path(path)
     window.show()
+    # Összeomlás után: a nem mentett szövegek visszaállítása (ui/local_history.py)
+    MiniIDE.offer_recovery(window)
     sys.exit(app.exec())
 
 

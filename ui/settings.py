@@ -5,7 +5,7 @@
 Alkalmazásbeállítások (QSettings) és a Beállítások ablak.
 
 Felépítés (a Pénzügyi Napló Beállítások ablakának mintájára):
-- Bal oldalon kategóriagombok (Általános, Megjelenés, Futtatás, Git).
+- Bal oldalon kategóriagombok (Általános, Megjelenés, Mentés, Futtatás, Git).
 - A Megjelenés oldal fülekre oszlik: Általános / Színek / Szerkesztő / Git nézet.
 - Jobb oldalon QStackedWidget mutatja az aktuális beállítási oldalt:
   oldalcím, rövid leírás, szakaszcímek.
@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QRadioButton,
     QScrollArea,
@@ -36,7 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_ID
-from ui import fonts, session, view_prefs
+from ui import fonts, local_history, session, view_prefs
 from ui.terminal import available_terminals
 from ui.theme import (
     COLOR_SCHEMES,
@@ -183,11 +184,13 @@ class SettingsDialog(QDialog):
 
         self.general_btn = self._create_category_button("Általános", "general")
         self.appearance_btn = self._create_category_button("Megjelenés", "appearance")
+        self.save_btn = self._create_category_button("Mentés", "save")
         self.run_btn = self._create_category_button("Futtatás", "run")
         self.git_btn = self._create_category_button("Git", "git")
 
         layout.addWidget(self.general_btn)
         layout.addWidget(self.appearance_btn)
+        layout.addWidget(self.save_btn)
         layout.addWidget(self.run_btn)
         layout.addWidget(self.git_btn)
         layout.addStretch(1)
@@ -217,6 +220,7 @@ class SettingsDialog(QDialog):
         for key, page in (
             ("general", self._build_general_page()),
             ("appearance", self._build_appearance_page()),
+            ("save", self._build_save_page()),
             ("run", self._build_run_page()),
             ("git", self._build_git_page()),
         ):
@@ -526,6 +530,103 @@ class SettingsDialog(QDialog):
                     "sudo apt install fonts-jetbrains-mono (utána az Automatikus ezt választja)."
                 )
             )
+
+    def _build_save_page(self) -> QWidget:
+        page, layout = self._new_page()
+        layout.addWidget(self._create_page_title("Mentés"))
+        layout.addWidget(
+            self._create_description_label(
+                "Automatikus mentés, helyi előzmények és összeomlás utáni visszaállítás – "
+                "a gittől függetlenül, a saját gépeden."
+            )
+        )
+
+        layout.addWidget(self._create_section_title("Automatikus mentés"))
+        modes = {key: label for key, (label, _hint) in local_history.AUTOSAVE_MODES.items()}
+        radios = self._radio_group(
+            page, modes, local_history.autosave_mode(),
+            lambda key: local_history.set_value("history/autosave", key),
+        )
+        for radio, (_label, hint) in zip(radios, local_history.AUTOSAVE_MODES.values(), strict=True):
+            layout.addWidget(radio)
+            note = self._create_description_label(hint)
+            note.setContentsMargins(26, 0, 0, 4)
+            layout.addWidget(note)
+        delay_row = QHBoxLayout()
+        delay_row.setContentsMargins(26, 0, 0, 0)
+        delay_label = QLabel("Késleltetés:")
+        delay_label.setObjectName("settingsFieldLabel")
+        delay_row.addWidget(delay_label)
+        delay = QSpinBox()
+        delay.setRange(1, 120)
+        delay.setSuffix(" mp")
+        delay.setValue(local_history.autosave_delay())
+        delay.valueChanged.connect(lambda v: local_history.set_value("history/autosave_delay", v))
+        delay_row.addWidget(delay)
+        delay_row.addStretch(1)
+        layout.addLayout(delay_row)
+
+        layout.addWidget(self._create_section_title("Helyi előzmények (Local History)"))
+        layout.addWidget(
+            self._create_description_label(
+                "Minden mentéskor elteszi a fájl tartalmát (automatikus mentésnél legfeljebb "
+                "5 percenként). Visszanézni és visszaállítani: Fájl → Helyi előzmények… "
+                "(Ctrl+Alt+H), vagy jobb klikk a fülön. Akkor is segít, ha még nem commitoltál."
+            )
+        )
+        enabled = QCheckBox("Helyi előzmények készítése (alapértelmezett: be)")
+        enabled.setChecked(local_history.history_enabled())
+        enabled.toggled.connect(lambda on: local_history.set_value("history/enabled", on))
+        layout.addWidget(enabled)
+        limits = QHBoxLayout()
+        for text, key, value, rng, suffix in (
+            ("Fájlonként legfeljebb", "history/max_entries", local_history.max_entries(), (5, 500), " változat"),
+            ("Legfeljebb", "history/max_days", local_history.max_days(), (1, 365), " napig"),
+        ):
+            label = QLabel(text)
+            label.setObjectName("settingsFieldLabel")
+            limits.addWidget(label)
+            spin = QSpinBox()
+            spin.setRange(*rng)
+            spin.setSuffix(suffix)
+            spin.setValue(value)
+            spin.valueChanged.connect(lambda v, k=key: local_history.set_value(k, v))
+            limits.addWidget(spin)
+            limits.addSpacing(16)
+        limits.addStretch(1)
+        layout.addLayout(limits)
+
+        count, size = local_history.history_size()
+        usage = QLabel(f"Jelenleg: {count} változat, {size / 1024 / 1024:.1f} MB – {local_history.data_dir()}")
+        usage.setObjectName("settingsMutedLabel")
+        usage.setWordWrap(True)
+        usage.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(usage)
+        clear = QPushButton("Minden helyi előzmény törlése…")
+        clear.setObjectName("settingsActionButton")
+
+        def clear_all():
+            if QMessageBox.question(
+                self, "Helyi előzmények törlése",
+                "Minden fájl minden helyi előzménye törlődik. Ez nem vonható vissza.\n"
+                "(A fájlokat és a git-commitokat nem érinti.)",
+            ) == QMessageBox.StandardButton.Yes:
+                local_history.clear_history()
+                usage.setText(f"Jelenleg: 0 változat – {local_history.data_dir()}")
+
+        clear.clicked.connect(clear_all)
+        layout.addWidget(clear, alignment=Qt.AlignmentFlag.AlignLeft)
+
+        layout.addWidget(self._create_section_title("Összeomlás utáni visszaállítás"))
+        layout.addWidget(
+            self._create_description_label(
+                "A nem mentett szöveg pár másodpercenként vészmentésbe kerül. Ha a program "
+                "összeomlik (vagy kilövik), a következő induláskor felajánlja a visszaállítását. "
+                "Szabályos bezáráskor (a mentésre rákérdezés után) a vészmentés törlődik."
+            )
+        )
+        layout.addStretch(1)
+        return page
 
     def _build_run_page(self) -> QWidget:
         page, layout = self._new_page()
