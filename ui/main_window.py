@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
 from app_version import APP_NAME
 from ui import git_ops, session, view_prefs
 from ui.about_dialog import AboutDialog
-from ui.branch_switch_dialog import BranchSwitchDialog
+from ui.branch_switch_dialog import BranchSwitchDialog, NewBranchDialog
 from ui.color_scheme import themed_icon
 from ui.conflict_bar import ConflictBar
 from ui.desktop import open_path, show_in_folder
@@ -1572,9 +1572,19 @@ class MiniIDE(QMainWindow):
             menu.addAction("    még nincs commit").setEnabled(False)
 
         menu.addSeparator()
-        new = menu.addAction("Új ág létrehozása innen…")
-        new.setToolTip(f"Új helyi ág a jelenlegi ({current or info.commit if info else ''}) állapotból")
+        new = menu.addAction("Új ág létrehozása…")
+        new.setToolTip(
+            f"Új helyi ág a jelenlegi ágból ({current or (info.commit if info else '')}), az "
+            "előzményeivel együtt (VSCode: Create Branch…)"
+        )
         new.triggered.connect(self.create_branch)
+        new_from = menu.addAction("Új ág innen…")
+        new_from.setToolTip(
+            "Új helyi ág egy választott ágból indítva – pl. javítás a main-ből, miközben a dev-en "
+            "vagy (VSCode: Create Branch From…)"
+        )
+        new_from.setEnabled(bool(branches))
+        new_from.triggered.connect(lambda: self.create_branch(choose_base=True))
         menu.addAction("Állapot frissítése").triggered.connect(self.git.refresh)
 
     def _add_branch_action(self, menu: QMenu, text: str, branch: str, current: str | None):
@@ -1749,18 +1759,31 @@ class MiniIDE(QMainWindow):
             return "a visszahozás ütközött"
         return "félretett változások visszahozva (git stash pop)"
 
-    def create_branch(self):
+    def create_branch(self, choose_base: bool = False):
+        """Új helyi ág – a jelenlegi ágból, vagy (choose_base) egy választott ágból.
+        Mindkét esetben az előzményekkel együtt ágazik le, és rögtön át is vált rá."""
         root = self.git.root
         if root is None:
             return
-        name, ok = QInputDialog.getText(
-            self,
-            "Új helyi ág",
-            "Az új ág neve (pl. dev, feature/uj-funkcio):\n"
-            "A jelenlegi állapotból jön létre, és rögtön át is vált rá.",
-        )
+        current = self.git.info.branch if self.git.info else None
+        base = None
+        if choose_base:
+            dialog = NewBranchDialog(self, local_branches(root), current)
+            if not dialog.exec():
+                return
+            name, base = dialog.name, dialog.base
+        else:
+            name, ok = QInputDialog.getText(
+                self,
+                "Új helyi ág",
+                f"Az új ág neve (pl. feature/uj-funkcio):\n"
+                f"A(z) {current or 'jelenlegi'} ágból jön létre, az előzményeivel együtt, "
+                "és rögtön át is vált rá.",
+            )
+            if not ok:
+                return
         name = name.strip()
-        if not ok or not name:
+        if not name:
             return
         if not is_valid_branch_name(root, name):
             QMessageBox.warning(self, "Érvénytelen név", f"Ez nem lehet ág neve: {name!r}")
@@ -1770,11 +1793,16 @@ class MiniIDE(QMainWindow):
             return
         if not self._save_all_before_git():
             return
-        ok, output = run_git(root, "switch", "-c", name)
+        ok, output = run_git(root, "switch", "-c", name, *([base] if base else []))
         if not ok:
-            QMessageBox.warning(self, "Nem sikerült", output)
+            QMessageBox.warning(
+                self, "Nem sikerült",
+                output + ("\n\nTipp: a nem commitolt változások ütköznek a kiinduló ággal – "
+                          "commitold vagy tedd félre (Pillanatkép) őket." if base else ""),
+            )
             return
-        self._after_branch_change(f"Új ág létrehozva és kiválasztva: {name}")
+        source = f" (innen: {base})" if base else ""
+        self._after_branch_change(f"Új ág létrehozva és kiválasztva: {name}{source}")
 
     def git_init(self):
         if self.project_root is None:
