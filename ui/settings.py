@@ -83,6 +83,15 @@ TAB_WIDTHS = {
 }
 DEFAULT_TAB_WIDTH = "wide"
 
+# Git nézet – az Összehasonlítás fül elrendezése
+DIFF_LAYOUTS = {
+    "side": ("Egymás mellett – bal: előtte, jobb: utána (alapértelmezett)",
+             "Mint a VSCode összehasonlító nézete; széles ablakban kényelmes."),
+    "stacked": ("Egymás alatt – felül: előtte, alul: utána",
+                "Hosszú sorokhoz jobb: mindkét változat teljes szélességben látszik."),
+}
+DEFAULT_DIFF_LAYOUT = "side"
+
 
 def app_settings() -> QSettings:
     return QSettings(APP_ID, APP_ID)
@@ -101,6 +110,11 @@ def external_terminal() -> str | None:
 def branch_switch_mode() -> str:
     mode = app_settings().value("git/switch_mode", DEFAULT_SWITCH_MODE)
     return mode if mode in SWITCH_MODES else DEFAULT_SWITCH_MODE
+
+
+def diff_layout() -> str:
+    value = str(app_settings().value("git/diff_layout", DEFAULT_DIFF_LAYOUT))
+    return value if value in DIFF_LAYOUTS else DEFAULT_DIFF_LAYOUT
 
 
 def git_tab_width() -> str:
@@ -427,6 +441,23 @@ class SettingsDialog(QDialog):
             lambda key: self._set("git/tab_width", key, appearance=False),
         )
         for radio, (_label, hint) in zip(radios, TAB_WIDTHS.values(), strict=True):
+            layout.addWidget(radio)
+            note = self._create_description_label(hint)
+            note.setContentsMargins(26, 0, 0, 4)
+            layout.addWidget(note)
+
+        layout.addWidget(self._create_section_title("Összehasonlítás – elrendezés"))
+        layout.addWidget(
+            self._create_description_label(
+                "Az Összehasonlítás fülön az előtte / utána változat helye. A kettő közti "
+                "elválasztó mindkét esetben húzható. A következő megnyitáskor érvényes."
+            )
+        )
+        radios = self._radio_group(
+            page, DIFF_LAYOUTS, diff_layout(),
+            lambda key: self._set("git/diff_layout", key, appearance=False),
+        )
+        for radio, (_label, hint) in zip(radios, DIFF_LAYOUTS.values(), strict=True):
             layout.addWidget(radio)
             note = self._create_description_label(hint)
             note.setContentsMargins(26, 0, 0, 4)
