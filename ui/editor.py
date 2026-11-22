@@ -1,8 +1,20 @@
+import re
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QPoint,
+    QPointF,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QColor,
+    QCursor,
     QFont,
     QFontMetrics,
     QPainter,
@@ -12,13 +24,27 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QPlainTextEdit, QTextEdit, QToolTip, QWidget
 
-from ui import view_prefs
+from ui import explain, hover, view_prefs
 from ui.checks import python_check
 from ui.fonts import editor_font
 from ui.highlighter import PythonHighlighter
 from ui.invisibles import SUSPICIOUS_RE, suspicious
 from ui.linter import RuffLinter, is_error
 from ui.theme import color, theme_signals
+
+# def / class sor: a név kiolvasása a jelhez (ui/explain.py)
+DEF_NAME = re.compile(r"\s*(?:async\s+)?(?:def|class)\s+(\w+)")
+
+_hover_service: hover.HoverService | None = None
+
+
+def hover_service() -> hover.HoverService:
+    """Közös háttérszál a rámutatásos súgóhoz (az első szerkesztő hozza létre)."""
+    global _hover_service
+    if _hover_service is None:
+        _hover_service = hover.HoverService()
+    return _hover_service
+
 
 # Teljesítmény: ennél több aláhúzást nem rajzolunk (a Problémák panel mindet listázza)
 MAX_UNDERLINES = 500
@@ -43,6 +69,8 @@ class CodeEditor(QPlainTextEdit):
     # Az összes forrás (Python + Ruff) legutóbbi eredménye a Problémák panelnek;
     # minden elemben "source" mező jelzi, honnan jött
     diagnostics_changed = Signal(list)
+    # ⓘ jel a def / class sor végén → részletes magyarázat (ui/explain.py); a sor száma 1-től
+    explain_requested = Signal(int)
 
     def __init__(self, file_path: Path, parent=None):
         super().__init__(parent)
@@ -56,6 +84,9 @@ class CodeEditor(QPlainTextEdit):
         # ErrorLens: (sor eleji kurzor, üzenet, hiba-e) – a kurzor követi a szerkesztést
         self._lens: list[tuple[QTextCursor, str, bool]] = []
         self.linter: RuffLinter | None = None
+        # A legutóbb kirajzolt jelek: (téglalap, sor száma 1-től, "readme" | "claude")
+        self._info_marks: list[tuple[QRectF, int, str]] = []
+        self.viewport().setMouseTracking(True)  # az ⓘ fölött kéz alakú egérmutató
 
         self._apply_font()
 
@@ -85,6 +116,11 @@ class CodeEditor(QPlainTextEdit):
             self._python_timer.setInterval(500)
             self._python_timer.timeout.connect(self._run_python_check)
             self.textChanged.connect(self._python_timer.start)
+
+            # Súgó rámutatáskor (ui/hover.py): a főablak adja meg a projektet és az értelmezőt
+            self.hover_context = lambda: (None, None)
+            self._hover_pending: tuple[int, QPoint] | None = None
+            hover_service().ready.connect(self._on_hover_ready)
 
     def _run_python_check(self):
         self.set_source_diagnostics("python", python_check(self.toPlainText(), str(self.file_path)))
@@ -221,8 +257,66 @@ class CodeEditor(QPlainTextEdit):
     def paintEvent(self, event):
         super().paintEvent(event)
         self._paint_invisibles(event.rect())
+        self._paint_info_marks(event.rect())
         if self._lens:
             self._paint_error_lens(event.rect())
+
+    def _paint_info_marks(self, area):
+        """ⓘ a def / class sorok végén – kattintásra Claude elmagyarázza (ui/explain.py)."""
+        self._info_marks = []
+        if self.file_path.suffix != ".py" or not explain.active():
+            return
+        project_root = self.hover_context()[0] if hasattr(self, "hover_context") else None
+        painter = QPainter(self.viewport())
+        # A jel a szövegnél kicsit nagyobb és félkövér, hogy jól látszódjon és könnyű legyen eltalálni
+        font = QFont(self.font())
+        font.setPointSizeF(font.pointSizeF() + 2)
+        font.setBold(True)
+        painter.setFont(font)
+        gap = self.fontMetrics().horizontalAdvance("  ")
+        width = QFontMetrics(font).horizontalAdvance(explain.CLAUDE_MARK) + 6
+        offset = self.contentOffset()
+        block = self.firstVisibleBlock()
+        while block.isValid():
+            geometry = self.blockBoundingGeometry(block).translated(offset)
+            if geometry.top() > area.bottom():
+                break
+            match = DEF_NAME.match(block.text()) if block.isVisible() else None
+            kind = explain.mark_kind(project_root, match.group(1)) if match else None
+            if kind is not None:
+                layout = block.layout()
+                line = layout.lineAt(0)
+                x = geometry.left() + layout.position().x() + line.naturalTextWidth() + gap
+                rect = QRectF(x, geometry.top() + layout.position().y() + line.y(), width, line.height())
+                # ⓘ kék: helyi leírás a readme-ből · Ⓒ narancs: Claude, a keretből
+                painter.setPen(QColor(color("menu-header" if kind == "readme" else "diag-warning")))
+                painter.drawText(rect, Qt.AlignmentFlag.AlignCenter,
+                                 explain.INFO_MARK if kind == "readme" else explain.CLAUDE_MARK)
+                self._info_marks.append((rect, block.blockNumber() + 1, kind))
+            block = block.next()
+        painter.end()
+
+    def _info_mark_at(self, pos) -> int | None:
+        mark = self._info_mark_hit(pos)
+        return mark[1] if mark else None
+
+    def _info_mark_hit(self, pos) -> tuple[QRectF, int, str] | None:
+        for mark in self._info_marks:
+            if mark[0].adjusted(-2, 0, 2, 0).contains(QPointF(pos)):
+                return mark
+        return None
+
+    def mousePressEvent(self, event):
+        line = self._info_mark_at(event.position().toPoint())
+        if line is not None and event.button() == Qt.MouseButton.LeftButton:
+            self.explain_requested.emit(line)
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        on_mark = self._info_mark_at(event.position().toPoint()) is not None
+        self.viewport().setCursor(explain.CURSOR_ON_MARK if on_mark else Qt.CursorShape.IBeamCursor)
+        super().mouseMoveEvent(event)
 
     def _paint_invisibles(self, area):
         """Láthatatlan karakterek (Nézet → Láthatatlan karakterek):
@@ -311,6 +405,8 @@ class CodeEditor(QPlainTextEdit):
             layout = block.layout()
             line = layout.lineAt(layout.lineCount() - 1)
             x = geometry.left() + layout.position().x() + line.x() + line.naturalTextWidth() + gap
+            if any(mark[1] == block.blockNumber() + 1 for mark in self._info_marks):
+                x += metrics.horizontalAdvance(explain.INFO_MARK) + gap  # ne takarja az ⓘ jelet
             if x >= right - metrics.horizontalAdvance("…"):
                 continue
             text = metrics.elidedText(message, Qt.TextElideMode.ElideRight, int(right - x))
@@ -428,7 +524,52 @@ class CodeEditor(QPlainTextEdit):
 
         super().keyPressEvent(event)
 
+    def _request_hover(self, event) -> bool:
+        """Rámutatás egy névre: a jedi háttérben megkeresi a definícióját (ui/hover.py)."""
+        if self.file_path.suffix != ".py" or not hover.available() or not view_prefs.enabled(view_prefs.HOVER):
+            return False
+        cursor = self.cursorForPosition(event.pos())
+        rect = self.cursorRect(cursor)
+        if abs(rect.center().y() - event.pos().y()) > rect.height():
+            return False  # a szöveg alatti üres részre mutat
+        doc, pos = self.document(), cursor.position()
+        word = lambda ch: ch.isalnum() or ch == "_"
+        column = cursor.positionInBlock()
+        if not word(doc.characterAt(pos)):
+            if not word(doc.characterAt(pos - 1)):
+                return False
+            column -= 1
+        project_root, python = self.hover_context()
+        request_id = hover_service().request(
+            self.toPlainText(), self.file_path, project_root, python,
+            cursor.blockNumber() + 1, column,
+        )
+        self._hover_pending = (request_id, event.globalPos())
+        return True
+
+    def _on_hover_ready(self, request_id: int, text: str):
+        if self._hover_pending is None or self._hover_pending[0] != request_id:
+            return  # régi kérés, vagy egy másik szerkesztőé
+        global_pos = self._hover_pending[1]
+        self._hover_pending = None
+        # Csak ha az egér még ott van (a jedi első válasza néhány másodperc is lehet)
+        if not text or (QCursor.pos() - global_pos).manhattanLength() > 12:
+            return
+        QToolTip.showText(global_pos, text, self.viewport())
+
     def viewportEvent(self, event):
+        if event.type() in (QEvent.Type.Leave, QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
+            self._hover_pending = None
+        mark = self._info_mark_hit(event.pos()) if event.type() == QEvent.Type.ToolTip else None
+        if mark is not None:
+            text = (
+                "ⓘ Leírás a projekt readme.md-jéből – helyi, nem fogy token"
+                if mark[2] == "readme" else
+                "Ⓒ Claude-magyarázat – a Claude-előfizetésed keretéből\n"
+                "(kattintás után még megkérdezi; a megjegyzett válasz nem fogy)"
+            )
+            QToolTip.showText(event.globalPos(), text, self.viewport())
+            return True
         if event.type() == QEvent.Type.ToolTip:
             pos = self.cursorForPosition(event.pos()).position()
             texts = [t for s, e, t in self._diag_ranges if s <= pos <= e]
@@ -442,7 +583,7 @@ class CodeEditor(QPlainTextEdit):
                         break
             if texts:
                 QToolTip.showText(event.globalPos(), "\n".join(texts), self.viewport())
-            else:
+            elif not self._request_hover(event):
                 QToolTip.hideText()
             return True
         return super().viewportEvent(event)
