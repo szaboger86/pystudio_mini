@@ -6,7 +6,7 @@ Alkalmazásbeállítások (QSettings) és a Beállítások ablak.
 
 Felépítés (a Pénzügyi Napló Beállítások ablakának mintájára):
 - Bal oldalon kategóriagombok (Általános, Megjelenés, Futtatás, Git).
-- A Megjelenés oldal fülekre oszlik: Általános / Színek / Git nézet.
+- A Megjelenés oldal fülekre oszlik: Általános / Színek / Szerkesztő / Git nézet.
 - Jobb oldalon QStackedWidget mutatja az aktuális beállítási oldalt:
   oldalcím, rövid leírás, szakaszcímek.
 - A változások azonnal érvényesek; az ablak alján csak „Bezárás” gomb van.
@@ -19,6 +19,7 @@ from collections.abc import Callable
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QDialog,
     QFrame,
@@ -35,7 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_ID
-from ui import fonts
+from ui import fonts, view_prefs
 from ui.terminal import available_terminals
 from ui.theme import (
     COLOR_SCHEMES,
@@ -325,6 +326,7 @@ class SettingsDialog(QDialog):
         for title, builder in (
             ("Általános", self._build_appearance_general),
             ("Színek", self._build_appearance_colors),
+            ("Szerkesztő", self._build_appearance_editor),
             ("Git nézet", self._build_appearance_git),
         ):
             tab, tab_layout = self._new_page()
@@ -381,6 +383,36 @@ class SettingsDialog(QDialog):
             lambda key: self._set("appearance/editor", key),
         ):
             layout.addWidget(radio)
+
+    def _build_appearance_editor(self, page: QWidget, layout: QVBoxLayout) -> None:
+        layout.addWidget(self._create_section_title("Láthatatlan karakterek – szóközök, tabulátorok"))
+        layout.addWidget(
+            self._create_description_label(
+                "Szóköz: ·   tabulátor: →. Gyorsan váltható a Nézet → Láthatatlan karakterek menüben is."
+            )
+        )
+        modes = {key: label for key, (label, _hint) in view_prefs.WHITESPACE_MODES.items()}
+        radios = self._radio_group(page, modes, view_prefs.whitespace_mode(), view_prefs.set_whitespace_mode)
+        for radio, (_label, hint) in zip(radios, view_prefs.WHITESPACE_MODES.values(), strict=True):
+            layout.addWidget(radio)
+            note = self._create_description_label(hint)
+            note.setContentsMargins(26, 0, 0, 4)
+            layout.addWidget(note)
+
+        layout.addWidget(self._create_section_title("Gyanús Unicode-karakterek"))
+        unicode_box = QCheckBox("Kiemelés piros kerettel (alapértelmezett: be)")
+        unicode_box.setChecked(view_prefs.unicode_highlight())
+        unicode_box.toggled.connect(view_prefs.set_unicode_highlight)
+        layout.addWidget(unicode_box)
+        layout.addWidget(
+            self._create_description_label(
+                "Szóköznek álcázott vagy teljesen láthatatlan karakterek: nem törhető szóköz (NBSP), "
+                "nulla szélességű szóköz, BOM, írásirány-vezérlők… Weboldalról, PDF-ből, chatből "
+                "bemásolt kódban bújnak meg, és SyntaxError-t vagy „megmagyarázhatatlan” hibát "
+                "okoznak. Rámutatva a tipp megmondja, melyik karakter az; javítás: "
+                "Kód → Láthatatlan karakterek javítása."
+            )
+        )
 
     def _build_appearance_git(self, page: QWidget, layout: QVBoxLayout) -> None:
         layout.addWidget(self._create_section_title("Commit megtekintése – fülek"))

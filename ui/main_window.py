@@ -60,6 +60,7 @@ from ui.interpreter import (
     venv_dir_of,
     venv_python,
 )
+from ui.invisibles import fix_text
 from ui.linter import ruff_command, ruff_fix_and_format
 from ui.preview import PreviewPanel, preview_kind
 from ui.problems import ProblemsPanel
@@ -204,6 +205,26 @@ class MiniIDE(QMainWindow):
         self.preview_action = view_toggle(
             "Előnézet (Markdown, HTML)", self._set_preview_visible, "Ctrl+Shift+V"
         )
+
+        # Láthatatlan karakterek: szóközök / tabulátorok módja + gyanús Unicode-karakterek
+        self.whitespace_group = QActionGroup(self)
+        self.whitespace_actions: dict[str, QAction] = {}
+        for key, (label, hint) in view_prefs.WHITESPACE_MODES.items():
+            action = QAction(f"Szóközök: {label}", self, checkable=True)
+            action.setToolTip(hint)
+            action.triggered.connect(lambda _c=False, k=key: view_prefs.set_whitespace_mode(k))
+            self.whitespace_group.addAction(action)
+            self.whitespace_actions[key] = action
+        self.unicode_action = QAction("Gyanús Unicode-karakterek kiemelése (NBSP, nulla szélességű…)", self,
+                                      checkable=True)
+        self.unicode_action.triggered.connect(view_prefs.set_unicode_highlight)
+        self.fix_invisibles_action = QAction("Láthatatlan karakterek javítása", self)
+        self.fix_invisibles_action.setToolTip(
+            "A szóköznek álcázott karakterek (pl. NBSP) sima szóközre cserélése, a láthatatlanok "
+            "(pl. nulla szélességű szóköz, BOM) törlése – visszavonható (Ctrl+Z)"
+        )
+        self.fix_invisibles_action.triggered.connect(self.fix_invisibles_in_current)
+        view_prefs.editor_prefs.changed.connect(self._sync_invisible_actions)
 
         # Eszköztár: mód (standard / szalag – később) és szövegstílus
         self.toolbar_mode_group = QActionGroup(self)
@@ -367,6 +388,7 @@ class MiniIDE(QMainWindow):
 
         code_menu = menubar.addMenu("Kód")
         code_menu.addAction(self.format_action)
+        code_menu.addAction(self.fix_invisibles_action)
 
         view_menu = menubar.addMenu("Nézet")
         view_menu.addAction(self.view_tree_action)
@@ -383,6 +405,14 @@ class MiniIDE(QMainWindow):
         view_menu.addSeparator()
         view_menu.addAction(self.view_ruff_action)
         view_menu.addAction(self.view_lens_action)
+        invisible_menu = view_menu.addMenu("Láthatatlan karakterek")
+        invisible_menu.setToolTipsVisible(True)
+        for action in self.whitespace_actions.values():
+            invisible_menu.addAction(action)
+        invisible_menu.addSeparator()
+        invisible_menu.addAction(self.unicode_action)
+        invisible_menu.addSeparator()
+        invisible_menu.addAction(self.fix_invisibles_action)
 
         run_menu = menubar.addMenu("Futtatás")
         run_menu.addAction(self.run_action)
@@ -480,6 +510,23 @@ class MiniIDE(QMainWindow):
             if apply is not None:
                 apply(on)
         self._update_ruff_label()
+        self._sync_invisible_actions()
+
+    def _sync_invisible_actions(self):
+        """A Nézet → Láthatatlan karakterek pipái a beállítást kövessék (Beállításokból is)."""
+        self.whitespace_actions[view_prefs.whitespace_mode()].setChecked(True)
+        self.unicode_action.setChecked(view_prefs.unicode_highlight())
+
+    def fix_invisibles_in_current(self):
+        editor = self.tabs.currentWidget()
+        if not isinstance(editor, CodeEditor):
+            return
+        new_text, count = fix_text(editor.toPlainText())
+        if not count:
+            self._flash("Nincs gyanús láthatatlan karakter ebben a fájlban", 4000)
+            return
+        editor.replace_text(new_text)  # egy lépésben: Ctrl+Z visszavonja
+        self._flash(f"{count} láthatatlan karakter javítva (Ctrl+Z: visszavonás)", 6000)
 
     def _set_tree_visible(self, on: bool):
         self.project_tree.setVisible(on)

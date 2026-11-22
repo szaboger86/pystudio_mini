@@ -16,6 +16,7 @@ from ui import view_prefs
 from ui.checks import python_check
 from ui.fonts import editor_font
 from ui.highlighter import PythonHighlighter
+from ui.invisibles import SUSPICIOUS_RE, suspicious
 from ui.linter import RuffLinter, is_error
 from ui.theme import color, theme_signals
 
@@ -66,6 +67,11 @@ class CodeEditor(QPlainTextEdit):
 
         self.update_line_number_area_width(0)
         theme_signals.changed.connect(self._on_theme_changed)
+        view_prefs.editor_prefs.changed.connect(self.viewport().update)
+        # „Kijelöléskor” módban a jelek a kijelöléssel együtt mozognak
+        self.selectionChanged.connect(
+            lambda: view_prefs.whitespace_mode() == "selection" and self.viewport().update()
+        )
 
         if self.file_path.suffix == ".py":
             self.highlighter = PythonHighlighter(self.document())
@@ -105,6 +111,13 @@ class CodeEditor(QPlainTextEdit):
         if items is not None:
             self.set_diagnostics(items)
         self.viewport().update()
+
+    def toPlainText(self) -> str:
+        """A szöveg úgy, ahogy a fájlban van. A Qt saját toPlainText()-je a nem törhető
+        szóközt (U+00A0) csendben sima szóközre cserélné – így a mentés észrevétlenül
+        átírná a fájlt, és a Python / Ruff sem látná a hibát. A bekezdés- és
+        sorelválasztó (U+2029 / U+2028) a dokumentumban a sortörést jelenti."""
+        return self.document().toRawText().replace("\u2029", "\n").replace("\u2028", "\n")
 
     @property
     def is_dirty(self) -> bool:
@@ -207,8 +220,75 @@ class CodeEditor(QPlainTextEdit):
 
     def paintEvent(self, event):
         super().paintEvent(event)
+        self._paint_invisibles(event.rect())
         if self._lens:
             self._paint_error_lens(event.rect())
+
+    def _paint_invisibles(self, area):
+        """Láthatatlan karakterek (Nézet → Láthatatlan karakterek):
+        szóköz ·, tabulátor →; a gyanús Unicode-karakterek (NBSP, nulla szélességű
+        szóköz, BOM…) piros keretet kapnak – rámutatva a tipp megmondja, mi az."""
+        mode = view_prefs.whitespace_mode()
+        unicode_on = view_prefs.unicode_highlight()
+        if mode == "none" and not unicode_on:
+            return
+        cursor = self.textCursor()
+        sel_start, sel_end = cursor.selectionStart(), cursor.selectionEnd()
+        if mode == "selection" and sel_start == sel_end and not unicode_on:
+            return
+
+        painter = QPainter(self.viewport())
+        mark = QColor(color("gutter-foreground"))
+        mark.setAlpha(190)
+        trailing_bg = QColor(color("underline-warning"))
+        trailing_bg.setAlpha(45)
+        alarm = QColor(color("underline-error"))
+        alarm_bg = QColor(alarm)
+        alarm_bg.setAlpha(70)
+        offset = self.contentOffset()
+        block = self.firstVisibleBlock()
+
+        while block.isValid():
+            geometry = self.blockBoundingGeometry(block).translated(offset)
+            if geometry.top() > area.bottom():
+                break
+            if block.isVisible() and geometry.bottom() >= area.top():
+                text, layout, base = block.text(), block.layout(), block.position()
+
+                def cell(i: int, layout=layout, geometry=geometry) -> QRectF:
+                    line = layout.lineForTextPosition(i)
+                    x1 = line.cursorToX(i)[0]
+                    x2 = line.cursorToX(i + 1)[0]
+                    return QRectF(geometry.left() + x1, geometry.top() + line.y(), x2 - x1, line.height())
+
+                # Szóközök / tabulátorok
+                if mode != "none":
+                    end = len(text.rstrip(" \t"))
+                    if mode == "all":
+                        positions = [i for i, ch in enumerate(text) if ch in " \t"]
+                    elif mode == "trailing":
+                        positions = range(end, len(text))
+                    else:  # selection
+                        lo, hi = max(sel_start - base, 0), min(sel_end - base, len(text))
+                        positions = [i for i in range(lo, hi) if text[i] in " \t"]
+                    painter.setPen(mark)
+                    for i in positions:
+                        rect = cell(i)
+                        if i >= end and mode == "trailing":
+                            painter.fillRect(rect, trailing_bg)
+                        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "·" if text[i] == " " else "→")
+
+                # Gyanús Unicode-karakterek: mindig feltűnő piros keret
+                if unicode_on:
+                    for match in SUSPICIOUS_RE.finditer(text):
+                        rect = cell(match.start())
+                        if rect.width() < 5:  # nulla szélességű: legyen mit látni
+                            rect = QRectF(rect.left() - 2, rect.top(), 5, rect.height())
+                        painter.fillRect(rect, alarm_bg)
+                        painter.setPen(alarm)
+                        painter.drawRect(rect.adjusted(0, 0, -1, -1))
+            block = block.next()
+        painter.end()
 
     def _paint_error_lens(self, area):
         """ErrorLens: a sor végén dőlt, halvány üzenet (mint a VSCode bővítmény)."""
@@ -352,6 +432,14 @@ class CodeEditor(QPlainTextEdit):
         if event.type() == QEvent.Type.ToolTip:
             pos = self.cursorForPosition(event.pos()).position()
             texts = [t for s, e, t in self._diag_ranges if s <= pos <= e]
+            if view_prefs.unicode_highlight():
+                # Gyanús karakter a mutató alatt / előtt: mi az, és hogyan javítható
+                for at in (pos, pos - 1):
+                    info = suspicious(self.document().characterAt(at) or " ")
+                    if info:
+                        texts.insert(0, f"⚠ Láthatatlan karakter: {info}\n"
+                                        "Javítás: Kód → Láthatatlan karakterek javítása")
+                        break
             if texts:
                 QToolTip.showText(event.globalPos(), "\n".join(texts), self.viewport())
             else:
