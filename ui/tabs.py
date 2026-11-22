@@ -1,7 +1,7 @@
 """Kétsoros fülek: felül a fájlnév, alatta halványan a projekt (és almappa)."""
 
 from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import QFontMetrics, QPalette
+from PySide6.QtGui import QColor, QFontMetrics, QPalette
 from PySide6.QtWidgets import (
     QStyle,
     QStyleOptionTab,
@@ -43,9 +43,14 @@ class ProjectTabBar(QTabBar):
             top = QRect(rect.left(), rect.top(), rect.width(), half)
             bottom = QRect(rect.left(), rect.top() + half, rect.width(), rect.height() - half)
 
-            color = opt.palette.color(QPalette.ColorRole.WindowText)
+            # Törölt fájl (VSCode-szerűen): áthúzott, piros fájlnév
+            widget = self.parentWidget().widget(i) if self.parentWidget() else None
+            missing = getattr(widget, "file_missing", False)
+            font = self.font()
+            font.setStrikeOut(missing)
+            color = QColor("#E5534B") if missing else opt.palette.color(QPalette.ColorRole.WindowText)
             painter.setPen(color)
-            painter.setFont(self.font())
+            painter.setFont(font)
             text = self.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, top.width())
             painter.drawText(top, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom, text)
 
