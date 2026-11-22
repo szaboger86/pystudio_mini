@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_ID
-from ui import fonts, view_prefs
+from ui import fonts, session, view_prefs
 from ui.terminal import available_terminals
 from ui.theme import (
     COLOR_SCHEMES,
@@ -303,6 +303,23 @@ class SettingsDialog(QDialog):
         page, layout = self._new_page()
         layout.addWidget(self._create_page_title("Általános"))
         layout.addWidget(self._create_description_label("Az alkalmazás általános beállításai."))
+
+        layout.addWidget(self._create_section_title("Indításkor"))
+        layout.addWidget(
+            self._create_description_label(
+                "Mi nyíljon meg, ha a PyStudio-t mappa / fájl megadása nélkül indítod. Az utolsó "
+                "ablak bezárásakor annak az állapota marad meg; a Fájl → Kilépés (Ctrl+Q) minden "
+                "nyitott ablakot megjegyez. A nem mentett szöveg nem kerül bele – bezáráskor "
+                "a program rákérdez a mentésre."
+            )
+        )
+        modes = {key: label for key, (label, _hint) in session.STARTUP_MODES.items()}
+        radios = self._radio_group(page, modes, session.startup_mode(), session.set_startup_mode)
+        for radio, (_label, hint) in zip(radios, session.STARTUP_MODES.values(), strict=True):
+            layout.addWidget(radio)
+            note = self._create_description_label(hint)
+            note.setContentsMargins(26, 0, 0, 4)
+            layout.addWidget(note)
 
         layout.addWidget(self._create_section_title("Ablakelrendezés"))
         layout.addWidget(

@@ -13,6 +13,7 @@ from PySide6.QtGui import (
     QGuiApplication,
     QIcon,
     QKeySequence,
+    QTextCursor,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -33,7 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_NAME
-from ui import git_ops, view_prefs
+from ui import git_ops, session, view_prefs
 from ui.about_dialog import AboutDialog
 from ui.branch_switch_dialog import BranchSwitchDialog
 from ui.color_scheme import themed_icon
@@ -153,7 +154,8 @@ class MiniIDE(QMainWindow):
 
         self.exit_action = QAction("Kilépés", self)
         self.exit_action.setShortcut(QKeySequence("Ctrl+Q"))
-        self.exit_action.triggered.connect(self.close)
+        self.exit_action.setToolTip("Minden ablak bezárása; következő induláskor mind visszajön")
+        self.exit_action.triggered.connect(MiniIDE.quit_all)
 
         self.format_action = QAction("Ruff: javítás és formázás", self)
         self.format_action.setShortcut(QKeySequence("Ctrl+Shift+I"))
@@ -378,6 +380,8 @@ class MiniIDE(QMainWindow):
         file_menu.addSeparator()
         file_menu.addAction(self.open_file_action)
         file_menu.addAction(self.open_folder_action)
+        self.recent_menu = file_menu.addMenu("Legutóbbi projektek")
+        self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
         file_menu.addSeparator()
         file_menu.addAction(self.save_action)
         file_menu.addAction(self.save_as_action)
@@ -696,6 +700,7 @@ class MiniIDE(QMainWindow):
 
     def set_project(self, root: Path):
         self.project_root = root.resolve()
+        session.add_recent_project(self.project_root)
         self.project_tree.set_root_folder(self.project_root)
         self.setWindowTitle(f"{self.project_root.name} — {WINDOW_TITLE}")
         self._load_interpreter_choice()
@@ -1985,12 +1990,105 @@ class MiniIDE(QMainWindow):
         if self.bottom_tabs.currentWidget() is self.terminal:
             self._ensure_terminal()
 
+    # ------------------------------------------------------------ Munkamenet
+
+    _quitting = False
+
+    def session_state(self) -> dict:
+        """Ennek az ablaknak a visszaállítható állapota (ui/session.py)."""
+        files, cursors = [], {}
+        for i in range(self.tabs.count()):
+            editor = self.tabs.widget(i)
+            if isinstance(editor, CodeEditor) and editor.file_path.exists():
+                path = str(editor.file_path)
+                files.append(path)
+                cursor = editor.textCursor()
+                cursors[path] = [cursor.blockNumber(), cursor.positionInBlock()]
+        current = self.tabs.currentWidget()
+        return {
+            "project": str(self.project_root) if self.project_root else None,
+            "files": files,
+            "current": files.index(str(current.file_path)) if isinstance(current, CodeEditor)
+            and str(current.file_path) in files else 0,
+            "cursors": cursors,
+        }
+
+    def restore_state(self, state: dict, with_files: bool) -> bool:
+        """Állapot visszatöltése; False, ha nincs mit (a projekt és a fájlok eltűntek)."""
+        project = Path(state["project"]) if state.get("project") else None
+        if project is not None and not project.is_dir():
+            project = None
+        files = [Path(f) for f in state.get("files", []) if Path(f).is_file()] if with_files else []
+        if project is None and not files:
+            return False
+        if project is not None:
+            self.set_project(project)
+        for path in files:
+            self.open_file(path)
+            editor = self.tabs.currentWidget()
+            line, column = state.get("cursors", {}).get(str(path), [0, 0])
+            if isinstance(editor, CodeEditor):
+                block = editor.document().findBlockByNumber(min(line, editor.blockCount() - 1))
+                cursor = QTextCursor(block)
+                cursor.movePosition(QTextCursor.MoveOperation.Right, n=min(column, block.length() - 1))
+                editor.setTextCursor(cursor)
+                QTimer.singleShot(0, editor.centerCursor)
+        if files:
+            self.tabs.setCurrentIndex(min(int(state.get("current", 0)), self.tabs.count() - 1))
+        return True
+
+    @staticmethod
+    def restore_session(first: "MiniIDE") -> None:
+        """Induláskor (Beállítások → Általános → Indításkor szerint)."""
+        mode = session.startup_mode()
+        if mode == "none":
+            return
+        window: MiniIDE | None = first
+        for state in session.load_session():
+            target = window or MiniIDE()
+            if target.restore_state(state, with_files=mode == "all"):
+                if target is not first:
+                    target.show()
+                window = None
+            elif target is not first:
+                target.close()
+
+    @staticmethod
+    def quit_all() -> None:
+        """Fájl → Kilépés: minden ablak bezárása; mindegyik visszajön induláskor."""
+        states = [window.session_state() for window in _windows]
+        MiniIDE._quitting = True
+        try:
+            # Másolaton megyünk végig: a bezárt ablak kikerül a _windows listából
+            for window in _windows.copy():
+                if not window.close():
+                    return  # Mégse egy nem mentett fülnél: a többi ablak marad
+            session.save_session(states)
+        finally:
+            MiniIDE._quitting = False
+
+    def _fill_recent_menu(self):
+        self.recent_menu.clear()
+        projects = session.recent_projects()
+        for root in projects:
+            action = self.recent_menu.addAction(f"{root.name}    —    {root}")
+            action.triggered.connect(lambda _c=False, r=root: self.open_project_folder(r))
+        if not projects:
+            self.recent_menu.addAction("(még nincs)").setEnabled(False)
+            return
+        self.recent_menu.addSeparator()
+        self.recent_menu.addAction("Lista törlése").triggered.connect(session.clear_recent_projects)
+
     def closeEvent(self, event):
         # Bezárás előtt minden nem mentett fülre rákérdezünk
         for i in range(self.tabs.count()):
             if not self._confirm_discard(i):
                 event.ignore()
                 return
+        # Az utolsó ablak bezárásakor ennek az állapota jön vissza induláskor
+        # (Fájl → Kilépésnél a quit_all már mindegyik ablakét elmentette)
+        if not MiniIDE._quitting and _windows == [self]:
+            session.save_session([self.session_state()])
         for i in range(self.tabs.count()):
             editor = self.tabs.widget(i)
             if isinstance(editor, CodeEditor):
