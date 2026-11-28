@@ -107,3 +107,100 @@ class PythonHighlighter(QSyntaxHighlighter):
                 break
 
         self.setCurrentBlockState(STATE_NORMAL)
+
+
+# --------------------------------------------------------------- Markdown
+
+STATE_FENCE = 10  # ``` kódblokk belsejében
+
+MD_HEADING = re.compile(r"^(#{1,6})\s.*$")
+MD_QUOTE = re.compile(r"^\s*>.*$")
+MD_LIST = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
+MD_RULE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
+MD_FENCE = re.compile(r"^\s*(```|~~~)")
+MD_INLINE = re.compile(
+    r"(?P<code>`[^`]+`)"
+    r"|(?P<bold>\*\*[^*]+\*\*|__[^_]+__)"
+    r"|(?P<italic>(?<![*\w])\*[^*\s][^*]*\*(?!\*)|(?<![_\w])_[^_\s][^_]*_(?!\w))"
+    r"|(?P<link>!?\[[^\]]*\]\([^)]*\))"
+)
+MD_LINK_PARTS = re.compile(r"(!?\[[^\]]*\])(\([^)]*\))")
+
+
+class MarkdownHighlighter(QSyntaxHighlighter):
+    """Markdown-kiemelés (README.md és társai): címsorok, **félkövér**, *dőlt*, `kód`,
+    idézet, felsorolásjel, hivatkozás, ``` kódblokk – a VSCode Markdown-nézetéhez hasonlóan."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._build_formats()
+        theme_signals.changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self):
+        self._build_formats()
+        self.rehighlight()
+
+    @staticmethod
+    def _fmt(key: str, bold: bool = False, italic: bool = False, underline: bool = False) -> QTextCharFormat:
+        fmt = QTextCharFormat()
+        if key:
+            fmt.setForeground(color(key))
+        if bold:
+            fmt.setFontWeight(QFont.Weight.Bold)
+        fmt.setFontItalic(italic)
+        fmt.setFontUnderline(underline)
+        return fmt
+
+    def _build_formats(self):
+        self.heading = self._fmt("syntax-definition", bold=True)
+        self.heading_mark = self._fmt("syntax-comment", bold=True)
+        self.bold = self._fmt("", bold=True)
+        self.italic = self._fmt("", italic=True)
+        self.code = self._fmt("syntax-string")
+        self.quote = self._fmt("syntax-comment", italic=True)
+        self.list_mark = self._fmt("syntax-number", bold=True)
+        self.rule = self._fmt("syntax-comment")
+        self.link_text = self._fmt("syntax-keyword", underline=True)
+        self.link_url = self._fmt("syntax-comment")
+        self.fence = self._fmt("syntax-comment")
+
+    def highlightBlock(self, text: str):
+        in_fence = self.previousBlockState() == STATE_FENCE
+        if MD_FENCE.match(text):
+            self.setFormat(0, len(text), self.fence)
+            self.setCurrentBlockState(0 if in_fence else STATE_FENCE)
+            return
+        if in_fence:
+            self.setFormat(0, len(text), self.code)
+            self.setCurrentBlockState(STATE_FENCE)
+            return
+        self.setCurrentBlockState(0)
+
+        heading = MD_HEADING.match(text)
+        if heading:
+            self.setFormat(0, len(text), self.heading)
+            self.setFormat(0, len(heading.group(1)), self.heading_mark)
+            return
+        if MD_RULE.match(text):
+            self.setFormat(0, len(text), self.rule)
+            return
+        if MD_QUOTE.match(text):
+            self.setFormat(0, len(text), self.quote)
+        marker = MD_LIST.match(text)
+        if marker:
+            self.setFormat(0, marker.end(), self.list_mark)
+
+        for match in MD_INLINE.finditer(text):
+            start, end = match.span()
+            kind = match.lastgroup
+            if kind == "link":
+                parts = MD_LINK_PARTS.match(match.group())
+                if parts:
+                    self.setFormat(start, len(parts.group(1)), self.link_text)
+                    self.setFormat(start + len(parts.group(1)), len(parts.group(2)), self.link_url)
+                continue
+            fmt = {"code": self.code, "bold": self.bold, "italic": self.italic}[kind]
+            if MD_QUOTE.match(text) and kind != "code":
+                fmt = QTextCharFormat(fmt)
+                fmt.merge(self.quote)
+            self.setFormat(start, end - start, fmt)
