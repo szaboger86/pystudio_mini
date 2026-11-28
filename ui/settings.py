@@ -108,6 +108,25 @@ def external_terminal() -> str | None:
     return app_settings().value("run/external_terminal", "") or None
 
 
+# GitHub / távoli tároló: a Git panel Letöltés / Frissítés / Feltöltés gombjai és az ágmenü
+# „Távoli ágak” része. Csak akkor számít, ha a projektnek van távoli tárolója (git remote).
+REMOTE_MODES = {
+    "on": ("Használom (alapértelmezett)",
+           ("Letöltés (fetch), Frissítés (pull) és Feltöltés (push) gomb a Git panelen; az ágmenüben "
+           "a távoli ágak is látszanak. Feltöltés előtt mindig rákérdez, felülírás (force push) nincs.")),
+    "disabled": ("Nem használom – a gombok szürkén látszanak",
+                 "A távoli ágak és az eltérések (↑ ↓) látszanak, de letölteni / feltölteni nem lehet."),
+    "hidden": ("Nem használom – a távoli rész rejtve",
+               "Mintha nem is lenne távoli tároló: csak a helyi ágak látszanak."),
+}
+DEFAULT_REMOTE_MODE = "on"
+
+
+def remote_mode() -> str:
+    mode = str(app_settings().value("git/remote_mode", DEFAULT_REMOTE_MODE))
+    return mode if mode in REMOTE_MODES else DEFAULT_REMOTE_MODE
+
+
 def branch_switch_mode() -> str:
     mode = app_settings().value("git/switch_mode", DEFAULT_SWITCH_MODE)
     return mode if mode in SWITCH_MODES else DEFAULT_SWITCH_MODE
@@ -773,7 +792,26 @@ class SettingsDialog(QDialog):
         layout.addWidget(self._create_page_title("Git"))
         layout.addWidget(
             self._create_description_label(
-                "A PyStudio Mini csak helyi git-műveleteket végez (nincs push / pull)."
+                "Helyi git-műveletek, és ha a projektnek van távoli tárolója (pl. GitHub), "
+                "letöltés / frissítés / feltöltés is."
+            )
+        )
+
+        layout.addWidget(self._create_section_title("GitHub (távoli tároló)"))
+        radios = self._radio_group(
+            page, {k: v[0] for k, v in REMOTE_MODES.items()}, remote_mode(),
+            lambda key: self._set("git/remote_mode", key, appearance=False),
+        )
+        for radio, (_label, hint) in zip(radios, REMOTE_MODES.values(), strict=True):
+            layout.addWidget(radio)
+            note = self._create_description_label(hint)
+            note.setContentsMargins(26, 0, 0, 4)
+            layout.addWidget(note)
+        layout.addWidget(
+            self._create_description_label(
+                "A bejelentkezés SSH-kulccsal megy (jelszót a program nem kér): a ~/.ssh/id_ed25519.pub "
+                "tartalmát add hozzá a GitHubon – Settings → SSH and GPG keys → New SSH key "
+                "(Authentication Key) –, és a távoli cím legyen git@github.com:felhasznalo/repo.git."
             )
         )
 

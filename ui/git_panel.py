@@ -21,7 +21,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QProcess, QProcessEnvironment, Qt
 from PySide6.QtGui import (
     QKeySequence,
     QShortcut,
@@ -51,6 +51,7 @@ from ui import git_ops
 from ui.commit_view import ChangesDialog
 from ui.git import is_valid_branch_name, local_branches
 from ui.merge_dialog import MergeDialog
+from ui.settings import remote_mode
 from ui.theme import color
 
 PATH_ROLE = Qt.ItemDataRole.UserRole
@@ -157,6 +158,31 @@ class GitPanel(QWidget):
         history_layout.addWidget(self.path_title)
         history_layout.addWidget(self.path_label)
         history_layout.addWidget(self.merge_button)
+
+        # GitHub (távoli tároló): ágak állapota + Letöltés / Frissítés / Feltöltés
+        self.remote_box = QWidget()
+        remote_layout = QVBoxLayout(self.remote_box)
+        remote_layout.setContentsMargins(0, 4, 0, 0)
+        remote_layout.setSpacing(3)
+        self.remote_label = QLabel()
+        self.remote_label.setWordWrap(True)
+        remote_layout.addWidget(self.remote_label)
+        remote_buttons = QHBoxLayout()
+        remote_buttons.setSpacing(4)
+        self.fetch_button = QPushButton("⇣ Letöltés")
+        self.fetch_button.setToolTip("git fetch – megnézi, mi van a GitHubon; a helyi ágakhoz nem nyúl")
+        self.fetch_button.clicked.connect(self.do_fetch)
+        self.pull_button = QPushButton("⇣ Frissítés")
+        self.pull_button.clicked.connect(self.do_pull)
+        self.push_button = QPushButton("⇡ Feltöltés")
+        self.push_button.clicked.connect(self.do_push)
+        for button in (self.fetch_button, self.pull_button, self.push_button):
+            button.setObjectName("gitRemoteButton")
+            remote_buttons.addWidget(button, 1)
+        remote_layout.addLayout(remote_buttons)
+        self.remote_box.hide()
+        history_layout.addWidget(self.remote_box)
+        self._remote_job: QProcess | None = None
         history_layout.addSpacing(4)
         history_layout.addWidget(self.history_label)
         history_layout.addWidget(self.history)
@@ -214,6 +240,7 @@ class GitPanel(QWidget):
             self.changes.clear()
             self.history.clear()
             self.path_label.clear()
+            self.remote_box.hide()
             return
         self.notice.hide()
 
@@ -259,6 +286,7 @@ class GitPanel(QWidget):
             self.path_label.setText(self._branch_html(self.branch or "?"))
             self.path_label.setToolTip("Nincs dev / preview / main ágszerkezet")
         self._refresh_merge_button(root, branches, steps)
+        self._refresh_remote(root, branches)
 
         # Commitok
         self.history.clear()
@@ -272,6 +300,181 @@ class GitPanel(QWidget):
             if info.subject.startswith("WIP:"):
                 item.setForeground(0, color("placeholder"))
             self.history.addTopLevelItem(item)
+
+    # ------------------------------------------------------------- GitHub
+
+    def _remote_state(self, root: Path, branch: str, remote: str, on_remote: set[str]):
+        """(↑, ↓) a távoli azonos nevű ághoz képest; None, ha az ág nincs fent."""
+        if branch not in on_remote:
+            return None
+        return git_ops.ahead_behind(root, branch, f"{remote}/{branch}")
+
+    def _refresh_remote(self, root: Path, branches: list[str]) -> None:
+        """A GitHub-sor: minden ág eltérése (↑ csak itt, ↓ csak fent) és a három gomb."""
+        remote = git_ops.remote_name(root)
+        mode = remote_mode()
+        if remote is None or mode == "hidden":
+            self.remote_box.hide()
+            return
+        self.remote_box.show()
+        on_remote = set(git_ops.remote_branches(root, remote))
+        parts = []
+        for branch in branches:
+            state = self._remote_state(root, branch, remote, on_remote)
+            name = self._branch_html(branch)
+            if state is None:
+                parts.append(f"{name} <small>(nincs fent)</small>")
+            elif state == (0, 0):
+                parts.append(f"{name} ✔")
+            else:
+                marks = " ".join(m for m in (f"↑{state[0]}" if state[0] else "",
+                                             f"↓{state[1]}" if state[1] else "") if m)
+                parts.append(f"{name} {marks}")
+        for branch in sorted(on_remote - set(branches)):
+            parts.append(f"<i>{branch}</i> <small>(csak fent)</small>")
+        url = git_ops.remote_url(root, remote)
+        self.remote_label.setText(f"<b>GitHub</b> ({remote}): " + "  ·  ".join(parts))
+        self.remote_label.setToolTip(
+            f"{remote}: {url}\n↑ = itt van, még nincs feltöltve · ↓ = a GitHubon van, itt még nincs\n"
+            "Az állapot a legutóbbi Letöltés (fetch) szerinti."
+        )
+
+        current = self.branch
+        state = self._remote_state(root, current, remote, on_remote) if current else None
+        busy = self._remote_job is not None
+        active = mode == "on" and not busy and current is not None
+        self.fetch_button.setEnabled(mode == "on" and not busy)
+        self.pull_button.setEnabled(active and state is not None and state[1] > 0)
+        self.push_button.setEnabled(active and (state is None or state[0] > 0))
+        self.pull_button.setToolTip(
+            f"git pull – a GitHubon lévő {state[1]} új commit lehozása a(z) {current} ágba"
+            if state and state[1] else "A GitHubon nincs újabb (előbb érdemes Letöltés)"
+        )
+        self.push_button.setToolTip(
+            f"git push – a(z) {current} ág {state[0]} új commitjának feltöltése (előtte rákérdez)"
+            if state and state[0] else
+            f"A(z) {current} ág még nincs fent – feltöltéssel létrejön" if state is None and current else
+            "Nincs mit feltölteni"
+        )
+        if mode == "disabled":
+            for button in (self.fetch_button, self.pull_button, self.push_button):
+                button.setToolTip("Beállítások → Git → GitHub: „Nem használom”")
+
+    def _run_remote(self, args: list[str], busy_text: str, done) -> None:
+        """Hálózati git-művelet a háttérben (a felület nem akad meg); done(ok, kimenet)."""
+        if self._remote_job is not None:
+            return
+        process = QProcess(self)
+        env = QProcessEnvironment.systemEnvironment()
+        for key, value in git_ops.REMOTE_ENV.items():
+            env.insert(key, value)
+        process.setProcessEnvironment(env)
+        process.setProgram("git")
+        process.setArguments(["-C", str(self.root), *args])
+        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+
+        def finished(code, _status):
+            output = bytes(process.readAllStandardOutput()).decode("utf-8", "replace").strip()
+            self._remote_job = None
+            process.deleteLater()
+            done(code == 0, output)
+            self.refresh()
+
+        process.finished.connect(finished)
+        self._remote_job = process
+        self.remote_label.setText(f"<b>GitHub</b>: {busy_text}")
+        for button in (self.fetch_button, self.pull_button, self.push_button):
+            button.setEnabled(False)
+        process.start()
+
+    def _remote_failed(self, title: str, output: str) -> None:
+        advice = git_ops.explain_remote_error(output)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(title)
+        box.setText(advice or "A git hibát jelzett.")
+        box.setDetailedText(output)
+        box.exec()
+
+    def do_fetch(self) -> None:
+        remote = git_ops.remote_name(self.root) if self.root else None
+        if remote is None:
+            return
+
+        def done(ok, out):
+            if ok:
+                self.flash("Letöltve a GitHubról – a helyi ágak nem változtak")
+            else:
+                self._remote_failed("Letöltés nem sikerült", out)
+
+        self._run_remote(["fetch", "--prune", remote], "letöltés…", done)
+
+    def do_pull(self) -> None:
+        """Frissítés: letöltés, majd ha csak fent van új → a helyi ág előrelép; ha mindkét
+        helyen van új (elágazott) → rákérdez, és beolvasztja (merge) – felülírás nincs."""
+        root, branch = self.root, self.branch
+        remote = git_ops.remote_name(root) if root else None
+        if remote is None or not branch or not self.before_git():
+            return
+
+        def fetched(ok, out):
+            if not ok:
+                self._remote_failed("Frissítés nem sikerült", out)
+                return
+            state = git_ops.ahead_behind(root, branch, f"{remote}/{branch}")
+            if state is None or state[1] == 0:
+                self.flash(f"A GitHubon nincs újabb a(z) {branch} ágban")
+                return
+            ahead, behind = state
+            ref = f"{remote}/{branch}"
+            if ahead == 0:
+                ok, out = git_ops.fast_forward(root, ref)
+                self._result(ok, out, f"Frissítve: {behind} új commit a GitHubról ({branch})")
+                return
+            reply = QMessageBox.question(
+                self, "Frissítés – elágazott",
+                f"A(z) {branch} ágon itt {ahead}, a GitHubon {behind} olyan commit van, ami a másikon "
+                "nincs (pl. két gépen dolgoztál).\n\nBeolvasszam a GitHubos változatot ide (merge)? "
+                "Semmi nem íródik felül; ha ugyanazt a részt módosítottad, ütközésként jelzi.",
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+            state_text, out = git_ops.merge_remote(root, ref, branch)
+            self._handle_operation_result(state_text, out, f"Frissítve és beolvasztva: {ref} → {branch}")
+
+        self._run_remote(["fetch", "--prune", remote], "frissítés: letöltés…", fetched)
+
+    def do_push(self) -> None:
+        """Feltöltés: csak felülírás nélkül (nincs force push); előtte rákérdez."""
+        root, branch = self.root, self.branch
+        remote = git_ops.remote_name(root) if root else None
+        if remote is None or not branch:
+            return
+        on_remote = branch in git_ops.remote_branches(root, remote)
+        state = git_ops.ahead_behind(root, branch, f"{remote}/{branch}") if on_remote else None
+        lines = [f"Cél: {remote} – {git_ops.remote_url(root, remote)}", ""]
+        if state is None:
+            lines.append(f"A(z) {branch} ág még nincs fent – a feltöltéssel létrejön a GitHubon.")
+        else:
+            lines.append(f"{state[0]} új commit kerül fel.")
+            if state[1]:
+                lines.append(f"Figyelem: a GitHubon {state[1]} olyan commit van, ami itt nincs – előbb "
+                             "Frissítés kell, különben a GitHub elutasítja.")
+        if git_ops.changes(root):
+            lines.append("\nA nem commitolt változások NEM kerülnek fel (csak a commitok).")
+        lines.append("\nFelülírás (force push) nincs: ami fent van, nem vész el.")
+        reply = QMessageBox.question(self, f"Feltöltés a GitHubra: {branch}", "\n".join(lines))
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        args = ["push"] + ([] if git_ops.has_upstream(root, branch) else ["-u"]) + [remote, branch]
+
+        def done(ok, out):
+            if ok:
+                self.flash(f"Feltöltve a GitHubra: {branch}")
+            else:
+                self._remote_failed("Feltöltés nem sikerült", out)
+
+        self._run_remote(args, f"feltöltés ({branch})…", done)
 
     def _refresh_merge_button(self, root: Path, branches: list[str], steps) -> None:
         """Áthozás gomb: félbemaradt merge-nél a megszakítás; egyébként az út előző
