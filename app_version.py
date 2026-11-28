@@ -11,8 +11,8 @@
 # Itt szerkeszd
 
 APP_NAME = "PyStudio Mini"
-APP_VERSION = "0.1.3"
-APP_CHANNEL = "Fejlesztői verzió"
+APP_VERSION = "0.2.1"
+APP_CHANNEL = "Stabil verzió"
 
 # Belső azonosító: QSettings szervezet/alkalmazás név (~/.config/<APP_ID>/).
 # FIGYELEM: megváltoztatása = új, üres beállítások!
