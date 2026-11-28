@@ -22,7 +22,7 @@ cellarácsát elrontanák, a kódban pedig megtévesztők lehetnek.
 import configparser
 from pathlib import Path
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QObject, QSettings, Signal
 from PySide6.QtGui import QFont, QFontDatabase
 
 from app_version import APP_ID
@@ -145,8 +145,43 @@ def _make(size: int) -> QFont:
     return font
 
 
+# --- Nagyítás (Ctrl+görgő, Ctrl++ / Ctrl+- / Ctrl+0): a szerkesztő betűméretéhez adódik,
+# minden nyitott szerkesztőre egyszerre hat, és újraindítás után is megmarad
+ZOOM_KEY = "fonts/editor_zoom"
+
+
+class _ZoomSignals(QObject):
+    changed = Signal(int)  # az új tényleges betűméret (pt)
+
+
+zoom_signals = _ZoomSignals()
+
+
+def editor_zoom() -> int:
+    try:
+        return int(_settings().value(ZOOM_KEY, 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def change_editor_zoom(step: int) -> int:
+    """step = +1 / -1: nagyítás / kicsinyítés; 0: alaphelyzet. Az új méretet adja vissza."""
+    base = editor_size()
+    zoom = 0 if step == 0 else editor_zoom() + step
+    zoom = max(6 - base, min(40 - base, zoom))
+    _settings().setValue(ZOOM_KEY, zoom)
+    zoom_signals.changed.emit(base + zoom)
+    return base + zoom
+
+
 def editor_font() -> QFont:
-    return _make(editor_size())
+    return _make(max(6, min(40, editor_size() + editor_zoom())))
+
+
+def zoom_percent() -> int:
+    """A nagyítás százalékban az alap (Beállítások) betűmérethez képest – pl. 118."""
+    base = editor_size()
+    return round(max(6, min(40, base + editor_zoom())) * 100 / base)
 
 
 def terminal_font() -> QFont:

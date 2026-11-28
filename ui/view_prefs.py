@@ -14,6 +14,8 @@ BOTTOM_PANEL = "view/bottom_panel"
 STATUSBAR = "view/statusbar"
 PROJECT_TREE = "view/project_tree"
 PREVIEW = "view/preview"
+COMPLETION = "view/completion"  # kódkiegészítés gépelés közben (ui/completion.py)
+MINIMAP = "view/minimap"  # kódtérkép a szerkesztő jobb szélén (ui/minimap.py)
 TOOLBAR_MODE = "view/toolbar_mode"  # "standard" | "ribbon" (szalag – később)
 
 _DEFAULTS = {
@@ -24,6 +26,8 @@ _DEFAULTS = {
     STATUSBAR: True,
     PROJECT_TREE: True,
     PREVIEW: False,
+    MINIMAP: False,
+    COMPLETION: True,
 }
 
 
