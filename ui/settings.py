@@ -755,6 +755,16 @@ class SettingsDialog(QDialog):
             note.setContentsMargins(26, 0, 0, 4)
             layout.addWidget(note)
 
+        layout.addWidget(self._create_section_title("Hova mentse a magyarázatokat"))
+        stores = {key: label for key, (label, _hint) in explain.STORE_MODES.items()}
+        radios = self._radio_group(page, stores, explain.store_mode(),
+                                   lambda key: explain.set_value("explain/store", key))
+        for radio, (_label, hint) in zip(radios, explain.STORE_MODES.values(), strict=True):
+            layout.addWidget(radio)
+            note = self._create_description_label(hint)
+            note.setContentsMargins(26, 0, 0, 4)
+            layout.addWidget(note)
+
         layout.addWidget(self._create_section_title("Költség és adatok"))
         layout.addWidget(
             self._create_description_label(
@@ -766,7 +776,9 @@ class SettingsDialog(QDialog):
                 "változik, ugyanarra nem kérdez újra."
             )
         )
-        clear = QPushButton("Megjegyzett magyarázatok törlése")
+        clear = QPushButton("Ezen a gépen megjegyzett magyarázatok törlése")
+        clear.setToolTip("A projektben (.pystudio/explain/) lévőket nem törli – azokat a fájlkezelőben "
+                         "vagy a projektfában törölheted")
         clear.setObjectName("settingsActionButton")
         clear.clicked.connect(lambda: clear.setText(f"Törölve: {explain.clear_cache()} magyarázat"))
         layout.addWidget(clear, alignment=Qt.AlignmentFlag.AlignLeft)

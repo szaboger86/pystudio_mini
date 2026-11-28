@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (
 
 from ui.theme import color
 
-SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", "build", "dist", "node_modules", ".ruff_cache",
+SKIP_DIRS = {".git", ".pystudio", ".venv", "venv", "__pycache__", "build", "dist", "node_modules", ".ruff_cache",
              ".mypy_cache", ".pytest_cache", ".idea", ".vscode"}
 MAX_FILE_SIZE = 2 * 1024 * 1024
 MAX_MATCHES = 5000

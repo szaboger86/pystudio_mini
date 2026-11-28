@@ -148,6 +148,9 @@ Ez a szakasz a PyStudio saját kódmagyarázójának is forrása: a szerkesztőb
 sorok végén a kék **ⓘ** jel azt jelenti, hogy itt (egy `###` címsor alatt) le van írva az adott
 függvény – kattintásra jobb oldalt megjelenik, Claude és tokenfogyasztás nélkül. Ahol nincs
 leírás, ott narancs **Ⓒ** jel van: azt Claude magyarázná el (az előfizetés keretéből, előtte rákérdez).
+A Claude-magyarázatok a projektbe kerülnek: `.pystudio/explain/<fájl>/<Osztály.függvény>.md`
+(commitolható – a többi gépen sem kell újra kérdezni). Ha a kód azóta változott, a régi
+magyarázat „⚠ elavult” jelzéssel látszik; Újra = friss. Beállítások → Kódmagyarázat → Tárolás.
 
 
 ## main.py – indítás

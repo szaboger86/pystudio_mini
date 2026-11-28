@@ -2443,8 +2443,14 @@ class MiniIDE(QMainWindow):
             splitter.setSizes([int(total * 0.55)] + [
                 int(total * 0.45 / len(side)) if i in side else 0 for i in range(1, splitter.count())
             ])
+        inside = self.project_root is not None and is_within(editor.file_path, self.project_root)
         label = self._relative(editor.file_path) if self.project_root else editor.file_path.name
-        self.explain_panel.explain(name, source, editor.toPlainText(), str(label), self.project_root)
+        qualname = explain.qualified_name(editor.toPlainText(), line)
+        rel_path = editor.file_path.relative_to(self.project_root).as_posix() if inside else None
+        self.explain_panel.explain(
+            name, source, editor.toPlainText(), str(label), self.project_root,
+            qualname=qualname, rel_path=rel_path,
+        )
 
     def _tab_context_menu(self, pos):
         index = self.tabs.tabBar().tabAt(pos)
