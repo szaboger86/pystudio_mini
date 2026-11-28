@@ -9,6 +9,7 @@ from app_version import APP_ID
 
 RUFF = "view/ruff"
 ERROR_LENS = "view/error_lens"
+HOVER = "view/hover"  # súgó rámutatáskor (ui/hover.py)
 BOTTOM_PANEL = "view/bottom_panel"
 STATUSBAR = "view/statusbar"
 PROJECT_TREE = "view/project_tree"
@@ -18,6 +19,7 @@ TOOLBAR_MODE = "view/toolbar_mode"  # "standard" | "ribbon" (szalag – később
 _DEFAULTS = {
     RUFF: True,
     ERROR_LENS: True,
+    HOVER: True,
     BOTTOM_PANEL: True,
     STATUSBAR: True,
     PROJECT_TREE: True,

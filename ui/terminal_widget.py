@@ -21,7 +21,7 @@ from PySide6.QtGui import (
     QGuiApplication,
     QPainter,
 )
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QMenu, QWidget
 
 from ui.fonts import terminal_font
 from ui.theme import color, theme_signals
@@ -132,7 +132,8 @@ def _color(value: str, default: QColor) -> QColor:
 
 
 class TerminalWidget(QWidget):
-    """Interaktív shell a panelben. Görgetés: egérgörgő; másolás/beillesztés: Ctrl+Shift+C/V."""
+    """Interaktív shell a panelben. Görgetés: egérgörgő; másolás/beillesztés: Ctrl+C (kijelöléssel) / Ctrl+V,
+    Ctrl+Shift+C/V és jobbklikkes menü."""
 
     shell_exited = Signal()
 
@@ -483,6 +484,15 @@ class TerminalWidget(QWidget):
         if (mods & ctrl_shift) == ctrl_shift and key == Qt.Key.Key_V:
             self.paste()
             return
+        only_ctrl = (mods & ~Qt.KeyboardModifier.KeypadModifier) == Qt.KeyboardModifier.ControlModifier
+        # Ctrl+C: kijelölésnél másol, egyébként a megszakítás (SIGINT) a shellnek megy
+        if only_ctrl and key == Qt.Key.Key_C and self._selection_range() is not None:
+            self.copy_selection()
+            self._clear_selection()
+            return
+        if only_ctrl and key == Qt.Key.Key_V:
+            self.paste()
+            return
 
         if not self.running:
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -533,6 +543,36 @@ class TerminalWidget(QWidget):
         text = self._selected_text()
         if text:
             QGuiApplication.clipboard().setText(text)
+
+    def _clear_selection(self):
+        if self._sel_start is not None:
+            self._sel_start = self._sel_end = None
+            self.update()
+
+    def select_all(self):
+        screen = self.screen
+        self._sel_start = (0, 0)
+        self._sel_end = (screen.lines - 1, screen.columns)
+        self.update()
+
+    def contextMenuEvent(self, event):
+        """Jobbklikkes gyorsmenü: Másolás / Beillesztés / Mindent kijelöl."""
+        menu = QMenu(self)
+        copy_action = menu.addAction("Másolás")
+        copy_action.setShortcut("Ctrl+Shift+C")
+        copy_action.setEnabled(self._selection_range() is not None)
+        paste_action = menu.addAction("Beillesztés")
+        paste_action.setShortcut("Ctrl+Shift+V")
+        paste_action.setEnabled(self.running and bool(QGuiApplication.clipboard().text()))
+        menu.addSeparator()
+        select_action = menu.addAction("Mindent kijelöl")
+        chosen = menu.exec(event.globalPos())
+        if chosen is copy_action:
+            self.copy_selection()
+        elif chosen is paste_action:
+            self.paste()
+        elif chosen is select_action:
+            self.select_all()
 
     def _cell_at(self, pos: QPoint) -> tuple[int, int]:
         x = min(max(0, (pos.x() - 2) // self._cw), self.screen.columns)

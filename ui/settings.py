@@ -5,7 +5,7 @@
 Alkalmazásbeállítások (QSettings) és a Beállítások ablak.
 
 Felépítés (a Pénzügyi Napló Beállítások ablakának mintájára):
-- Bal oldalon kategóriagombok (Általános, Megjelenés, Mentés, Futtatás, Git).
+- Bal oldalon kategóriagombok (Általános, Megjelenés, Mentés, Kódmagyarázat, Futtatás, Git).
 - A Megjelenés oldal fülekre oszlik: Általános / Színek / Szerkesztő / Git nézet.
 - Jobb oldalon QStackedWidget mutatja az aktuális beállítási oldalt:
   oldalcím, rövid leírás, szakaszcímek.
@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_ID
-from ui import fonts, local_history, session, view_prefs
+from ui import explain, fonts, local_history, session, view_prefs
 from ui.terminal import available_terminals
 from ui.theme import (
     COLOR_SCHEMES,
@@ -185,12 +185,14 @@ class SettingsDialog(QDialog):
         self.general_btn = self._create_category_button("Általános", "general")
         self.appearance_btn = self._create_category_button("Megjelenés", "appearance")
         self.save_btn = self._create_category_button("Mentés", "save")
+        self.explain_btn = self._create_category_button("Kódmagyarázat", "explain")
         self.run_btn = self._create_category_button("Futtatás", "run")
         self.git_btn = self._create_category_button("Git", "git")
 
         layout.addWidget(self.general_btn)
         layout.addWidget(self.appearance_btn)
         layout.addWidget(self.save_btn)
+        layout.addWidget(self.explain_btn)
         layout.addWidget(self.run_btn)
         layout.addWidget(self.git_btn)
         layout.addStretch(1)
@@ -221,6 +223,7 @@ class SettingsDialog(QDialog):
             ("general", self._build_general_page()),
             ("appearance", self._build_appearance_page()),
             ("save", self._build_save_page()),
+            ("explain", self._build_explain_page()),
             ("run", self._build_run_page()),
             ("git", self._build_git_page()),
         ):
@@ -434,6 +437,20 @@ class SettingsDialog(QDialog):
             note.setContentsMargins(26, 0, 0, 4)
             layout.addWidget(note)
 
+        layout.addWidget(self._create_section_title("Súgó rámutatáskor"))
+        hover_box = QCheckBox("Buborék a hívott függvény / osztály leírásával (alapértelmezett: be)")
+        hover_box.setChecked(view_prefs.enabled(view_prefs.HOVER))
+        hover_box.toggled.connect(self._set_hover)
+        layout.addWidget(hover_box)
+        layout.addWidget(
+            self._create_description_label(
+                "Egy névre mutatva megjelenik, ami a definíciójánál le van írva: aláírás, "
+                "docstring (ha nincs, a def fölötti # megjegyzés), és hol található. Gyorsan "
+                "ki-be kapcsolható: Nézet → Súgó rámutatáskor. A jedi kell hozzá "
+                "(sudo apt install python3-jedi)."
+            )
+        )
+
         layout.addWidget(self._create_section_title("Gyanús Unicode-karakterek"))
         unicode_box = QCheckBox("Kiemelés piros kerettel (alapértelmezett: be)")
         unicode_box.setChecked(view_prefs.unicode_highlight())
@@ -628,6 +645,90 @@ class SettingsDialog(QDialog):
         layout.addStretch(1)
         return page
 
+    def _build_explain_page(self) -> QWidget:
+        page, layout = self._new_page()
+        layout.addWidget(self._create_page_title("Kódmagyarázat"))
+        layout.addWidget(
+            self._create_description_label(
+                "Két szint: a gyors súgó rámutatáskor (aláírás, docstring – Megjelenés → Szerkesztő), "
+                "és a részletes magyarázat: a def / class sorok végén a jelre kattintva jobb oldalt, "
+                "az Előnézet mellett jelenik meg.<br>"
+                "<b style='color:#2980B9'>ⓘ</b> kék – helyi leírás a projekt readme.md-jéből, "
+                "<b>nem fogy token</b>.<br>"
+                "<b style='color:#F67400'>Ⓒ</b> narancs – Claude magyarázza, <b>a Claude-előfizetésed "
+                "keretéből</b> (előtte megkérdezi)."
+            )
+        )
+
+        layout.addWidget(self._create_section_title("A magyarázat forrása"))
+        sources = {key: label for key, (label, _hint) in explain.SOURCES.items()}
+        radios = self._radio_group(
+            page, sources, explain.source(),
+            lambda key: (explain.set_value("explain/source", key), view_prefs.editor_prefs.changed.emit()),
+        )
+        for radio, (_label, hint) in zip(radios, explain.SOURCES.values(), strict=True):
+            layout.addWidget(radio)
+            note = self._create_description_label(hint)
+            note.setContentsMargins(26, 0, 0, 4)
+            layout.addWidget(note)
+        layout.addWidget(
+            self._create_description_label(
+                "A readme-ben a leírás így ismerhető fel: címsor a névvel (pl. <tt>### _restore_view</tt>), "
+                "vagy egy bekezdés, amelyben a név kódként szerepel (pl. <tt>`_restore_view`</tt>)."
+            )
+        )
+
+        layout.addWidget(self._create_section_title("Claude (Claude Code)"))
+        command = explain.claude_command()
+        found = QLabel(
+            f"Claude Code: {command}" if command else
+            "Claude Code: nincs telepítve – a magyarázathoz telepítsd és jelentkezz be (claude)."
+        )
+        found.setObjectName("settingsMutedLabel")
+        found.setWordWrap(True)
+        layout.addWidget(found)
+        on = QCheckBox("Jelek (ⓘ / Ⓒ) a def / class sorok végén (alapértelmezett: be)")
+        on.setChecked(explain.enabled())
+        on.toggled.connect(lambda v: (explain.set_value("explain/enabled", v), view_prefs.editor_prefs.changed.emit()))
+        layout.addWidget(on)
+        confirm = QCheckBox("Kérdezzen, mielőtt Claude-ot hívná (alapértelmezett: be)")
+        confirm.setToolTip("Megjegyzett válasznál nem kérdez – az nem fogy")
+        confirm.setChecked(explain.confirm_claude())
+        confirm.toggled.connect(lambda v: explain.set_value("explain/confirm", v))
+        layout.addWidget(confirm)
+        readme = QCheckBox("Claude a projekt readme.md-jét is megkapja – abból érti, mire való a program")
+        readme.setChecked(explain.use_readme())
+        readme.toggled.connect(lambda v: explain.set_value("explain/readme", v))
+        layout.addWidget(readme)
+
+        layout.addWidget(self._create_section_title("Mennyire részletes"))
+        levels = {key: label for key, (label, _hint) in explain.DETAIL_LEVELS.items()}
+        radios = self._radio_group(page, levels, explain.detail(),
+                                   lambda key: explain.set_value("explain/detail", key))
+        for radio, (_label, hint) in zip(radios, explain.DETAIL_LEVELS.values(), strict=True):
+            layout.addWidget(radio)
+            note = self._create_description_label(hint)
+            note.setContentsMargins(26, 0, 0, 4)
+            layout.addWidget(note)
+
+        layout.addWidget(self._create_section_title("Költség és adatok"))
+        layout.addWidget(
+            self._create_description_label(
+                "A gépen lévő Claude Code a saját bejelentkezéseddel fut: előfizetésnél annak "
+                "keretéből, plusz költség nélkül. Előfizetés / bejelentkezés nélkül a panel ezt "
+                "jelzi, minden más működik. Claude csak a magyarázandó kódot, a fájl importjait "
+                "és (ha bekapcsoltad) a readme-t kapja meg; eszközt nem használhat – nem olvas, "
+                "nem ír fájlt, nem futtat parancsot. A válaszok megmaradnak: amíg a kód nem "
+                "változik, ugyanarra nem kérdez újra."
+            )
+        )
+        clear = QPushButton("Megjegyzett magyarázatok törlése")
+        clear.setObjectName("settingsActionButton")
+        clear.clicked.connect(lambda: clear.setText(f"Törölve: {explain.clear_cache()} magyarázat"))
+        layout.addWidget(clear, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addStretch(1)
+        return page
+
     def _build_run_page(self) -> QWidget:
         page, layout = self._new_page()
         layout.addWidget(self._create_page_title("Futtatás"))
@@ -719,6 +820,11 @@ class SettingsDialog(QDialog):
 
         layout.addStretch(1)
         return page
+
+    def _set_hover(self, on: bool) -> None:
+        # A főablak kapcsolója is ezt hívja: így a Nézet menü pipája is igazodik
+        from ui.main_window import MiniIDE
+        MiniIDE._set_hover_enabled(on)
 
     # ------------------------------------------------------------- mentés
 

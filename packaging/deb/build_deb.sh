@@ -86,6 +86,7 @@ PACKAGE_CONTENT=(
   "app_version.py"
   "ui"
   "icons"
+  "fonts"
 )
 
 for item in "${PACKAGE_CONTENT[@]}"; do
