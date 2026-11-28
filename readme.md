@@ -22,6 +22,14 @@ pystudio_mini/
     ├── icons.py               # Saját SVG-ikonok – csak tartalék, ha nincs rendszer-ikontéma
     ├── about_dialog.py        # Névjegy (verzió, csatorna, futtatókörnyezet)
     ├── legend_dialog.py       # Súgó → Jelek és rövidítések (F1): M/A/D, ↑ ↓, ✔ … magyarázata
+    ├── help_topics.py         # Súgó → Témakörök (Shift+F1); tartalom: ui/help/*.md
+    ├── ai.py                  # ✨ AI-segédek: commit üzenet, ellenőrzés, Mit jelent? (claude -p)
+    ├── find_bar.py            # Ctrl+F / Ctrl+H: keresés és csere a fájlban
+    ├── search_panel.py        # Ctrl+Shift+F: keresés és csere a projektben (oldalsáv)
+    ├── minimap.py             # Nézet → Minimap (kódtérkép)
+    ├── completion.py          # Kódkiegészítés (jedi), Tab-gyorstipp
+    ├── indent.py              # Tab-szélesség fájltípusonként
+    ├── undo_history.py        # Visszavonás leírással: Ctrl+Z tooltip, Visszavonás ▾ lista
     ├── fonts.py               # Szerkesztő/terminál betűtípus (KDE fixed → JetBrains Mono → Hack …)
     ├── styles/
     │   ├── breeze_style.qss   # Stílusok (világos); a sötétet a program állítja elő

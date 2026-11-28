@@ -54,6 +54,7 @@ from ui.git import (
     run_git,
 )
 from ui.git_panel import GitPanel
+from ui.help_topics import show_help
 from ui.history_dialog import LocalHistoryDialog
 from ui.hover import available as hover_available
 from ui.icons import icon as own_icon
@@ -314,6 +315,11 @@ class MiniIDE(QMainWindow):
         self.external_terminal_action = QAction("Külső terminál nyitása a projektben", self)
         self.external_terminal_action.triggered.connect(self.open_terminal)
 
+        self.help_action = QAction("Témakörök…", self)
+        self.help_action.setShortcut(QKeySequence("Shift+F1"))
+        self.help_action.setToolTip("A PyStudio Mini súgója témakörönként, kereséssel")
+        self.help_action.triggered.connect(lambda: show_help(self))
+
         self.legend_action = QAction("Jelek és rövidítések…", self)
         self.legend_action.setShortcut(QKeySequence("F1"))
         self.legend_action.setToolTip("A programban látható jelek és betűk (M, A, D, ↑, ↓, ✔ …) magyarázata")
@@ -542,6 +548,7 @@ class MiniIDE(QMainWindow):
         run_menu.addAction(self.external_terminal_action)
 
         help_menu = menubar.addMenu("Súgó")
+        help_menu.addAction(self.help_action)
         help_menu.addAction(self.legend_action)
         help_menu.addSeparator()
         help_menu.addAction(self.about_action)

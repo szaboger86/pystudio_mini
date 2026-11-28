@@ -1,0 +1,25 @@
+# Futtatás és terminál
+
+## Futtatás
+
+- **F5**: a nyitott `.py` fájl futtatása – a Beállítások → Futtatás szerint a beépített
+  terminálban (alapértelmezett) vagy külső terminálablakban (**Ctrl+F5**).
+- A terminálban a futás elején szürke fejléc mutatja, **mi fut és hol**, a végén a
+  **kilépési kódot** (`0` = hibátlan). Egy grafikus program (pl. PySide-ablak) magától
+  semmit nem ír ki – a fejléc így is jelzi, hogy fut.
+- **Shift+F5**: leállítás (Ctrl+C a futó programnak).
+
+## Virtuális környezet (venv)
+
+Az állapotsor jobb szélén: melyik Python fut. A projekt `.venv` mappáját magától
+felismeri; kattintásra választható másik értelmező, vagy új venv hozható létre.
+A terminál a venv-et aktiválva indul.
+
+## A beépített terminál
+
+- **Másolás**: kijelölés, majd **Ctrl+C** (kijelölés nélkül a Ctrl+C megszakít) vagy
+  Ctrl+Shift+C. **Beillesztés**: Ctrl+V / Ctrl+Shift+V / középső gomb.
+- **Jobb klikk**: Másolás, Beillesztés, Mindent kijelöl (a teljes előzménnyel).
+- **Görgetés**: egérgörgő, görgetősáv, **Shift+PageUp/PageDown**, Shift+Home/End.
+- **Kijelölés visszafelé**: húzd a kijelölést a panel teteje fölé – magától görget.
+  Dupla klikk: egy szó.
