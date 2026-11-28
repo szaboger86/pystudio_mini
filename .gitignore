@@ -1,18 +1,21 @@
-# Ebbe a fájlba kerülnek azok amiket nem akarunk verziókövetni
+# Ebbe a fájlba kerülnek azok amiket nem akarunk commitolni vagy github-ra feltölteni:
+
+# venv
+/.venv
+/venv
 
 # Tömörített fájlok
 *.zip
 *.7z
+*.7zip
 *.tar.gz
 
-# Virtuális környezet
-.venv/
-venv/
-
-# Fejlesztői maradékok
+# Python gyorsítótár
 __pycache__/
-*.pyc
-.ruff_cache/
+*.py[cod]
 
-# Build kimenet (build_deb.sh)
-build/
+# Ruff gyorsítótár
+/.ruff_cache
+
+# Build kimenet (.deb stb., a packaging/deb/build_deb.sh hozza létre)
+/build

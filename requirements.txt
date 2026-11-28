@@ -2,7 +2,7 @@
 # Telepítés:  .venv/bin/pip install -r requirements.txt
 #
 # A .deb csomag NEM ezeket használja, hanem a Debian megfelelőiket
-# (packaging/deb/control.in): python3-pyside6.*, python3-pyte, python3-markdown.
+# (packaging/deb/control.in): python3-pyside6.*, python3-pyte, python3-markdown, python3-jedi.
 
 # Felület (Qt). A teljes PySide6 kell: a QtWebEngine (Markdown/HTML előnézet) az
 # Addons része; a QtSvg (ikonok) az Essentials része.
@@ -13,6 +13,9 @@ pyte==0.8.2
 
 # Markdown → HTML az előnézethez
 Markdown==3.11.3
+
+# Súgó rámutatáskor (docstring, aláírás – ui/hover.py); a .deb-ben: python3-jedi
+jedi==0.19.2
 
 # Kódellenőrzés és formázás (a telepített változat a pipx-es Ruffot használja)
 ruff==0.17.6

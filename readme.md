@@ -4,6 +4,7 @@
 pystudio_mini/
 ├── main.py                  # Indítás (QApplication + MiniIDE); argumentum: mappa vagy fájl
 ├── icons/                   # Alkalmazásikon (pystudio-mini.svg)
+├── fonts/                   # Beépített kódbetűk (JetBrains Mono, Cascadia Code, Fira Code, Source Code Pro; SIL OFL)
 ├── packaging/deb/           # build_deb.sh, control.in, .desktop
 ├── teszt/                   # teszt.html + teszt.css + teszt.md az előnézet kipróbálásához
 ├── app_version.py           # Ág-identitás: név, verzió, csatorna (EGYETLEN hely, ágonként eltér)
@@ -34,8 +35,18 @@ pystudio_mini/
     ├── templates.py           # Új fájlok kezdősablonjai (.html, .md, .css, .sh, .py)
     ├── packager/              # Csomag készítése a projektből: deb, rpm, Arch, Flatpak (varázsló)
     ├── git.py                 # Git állapot + helyi ágak (csak helyi műveletek, nincs push)
-    ├── git_ops.py             # Commit, pillanatkép, előzmények, visszavonás, visszaállás
+    ├── git_ops.py             # Commit, pillanatkép, áthozás (merge / cherry-pick), stash, visszaállás
     ├── git_panel.py           # Git nézet az oldalsávban
+    ├── merge_dialog.py        # Kiválogatás egyesével (cherry-pick) – jelölőnégyzetes commitlista
+    ├── conflict_bar.py        # Sárga ütközéssáv a szerkesztő fölött (Elfogad / megszakítás)
+    ├── branch_switch_dialog.py # Ágváltás kérdőablak + „Új ág innen…” ablak
+    ├── commit_view.py         # Commit / változás megtekintése: Összesítés + Összehasonlítás
+    ├── session.py             # Munkamenet visszaállítása induláskor + Legutóbbi projektek
+    ├── local_history.py       # Helyi előzmények, automatikus mentés, vészmentés (összeomlás)
+    ├── history_dialog.py      # Helyi előzmények ablak (összehasonlítás, visszaállítás)
+    ├── invisibles.py          # Láthatatlan / álcázott karakterek felismerése és javítása
+    ├── hover.py               # Súgó rámutatáskor (jedi: aláírás, docstring, megjegyzés)
+    ├── explain.py             # Kódmagyarázat: ⓘ readme-ből (helyi) / Ⓒ Claude Code-dal
     ├── desktop.py             # Fájlok/mappák/linkek megnyitása (xdg-open, fájlkezelő)
     ├── tabs.py                # Kétsoros fülek (fájlnév + projekt/almappa)
     ├── project_tree.py        # ProjectFilterProxy + ProjectTreeWidget
@@ -119,4 +130,227 @@ Build and Backup: Futtatás menü / eszköztár – a külön programot indítja
           - Lefuttatja a git add -A parancsot (tehát az összes változást és új fájlt is felveszi).   
           - Egy időbélyeges commitot csinál WIP: pillanatkép ÉÉÉÉ-HH-NN ÓÓ:PP üzenettel (git commit -m ...).   
           
-  - Visszajelzés és frissítés: Frissíti a panel nézetét (refresh()), és üzenettel jelzi, hogy elkészült a pillanatkép.   
+  - Visszajelzés és frissítés: Frissíti a panel nézetét (refresh()), és üzenettel jelzi, hogy elkészült a pillanatkép.
+
+
+
+# A kód felépítése – függvényleírások
+
+Ez a szakasz a PyStudio saját kódmagyarázójának is forrása: a szerkesztőben a `def` / `class`
+sorok végén a kék **ⓘ** jel azt jelenti, hogy itt (egy `###` címsor alatt) le van írva az adott
+függvény – kattintásra jobb oldalt megjelenik, Claude és tokenfogyasztás nélkül. Ahol nincs
+leírás, ott narancs **Ⓒ** jel van: azt Claude magyarázná el (az előfizetés keretéből, előtte rákérdez).
+
+
+## main.py – indítás
+
+### main
+Létrehozza a `QApplication`-t (Fusion stílus, magyar Qt-feliratok, alkalmazásikon, téma), majd az
+első `MiniIDE` ablakot. Parancssori argumentum nélkül visszaállítja a legutóbbi munkamenetet
+(`MiniIDE.restore_session`), argumentummal a megadott mappát / fájlt nyitja meg. A végén felajánlja
+az összeomlás előtti, nem mentett szövegek visszaállítását (`MiniIDE.offer_recovery`).
+
+### _install_qt_translation
+A Qt saját szövegeit (OK / Mégse gombok, fájlválasztó…) magyarra állítja – a PySide6 saját
+fordításaiból, nem a rendszeréből, így telepítve és fejlesztés közben is ugyanaz.
+
+
+## ui/main_window.py – MiniIDE (a főablak)
+
+### MiniIDE
+A főablak: projektfa és Git nézet az oldalsávban, fülekkel a szerkesztők, alatta Terminál és
+Problémák, jobb oldalt Előnézet és Magyarázat. Több ablak is lehet nyitva (projektenként egy); a
+nyitott ablakokat a modulszintű `_windows` lista tartja életben.
+
+### _create_actions
+Létrehozza a menük és az eszköztár műveleteit (`QAction`): megnyitás, mentés, futtatás, csomagolás,
+terminál… – mindegyikhez gyorsbillentyűt és a meghívandó függvényt köti. Csak létrehozza őket; a
+menübe a `_setup_menubar`, az eszköztárba a `_setup_toolbar` teszi.
+
+### _restore_view
+A Nézet menü pipáit (projektfa, alsó panel, állapotsor, Ruff, ErrorLens, súgó, előnézet) a mentett
+beállításokból állítja vissza. A `blockSignals(True)` azért kell, mert a `setChecked()` különben
+elsütné a pipa jelzését, és az újra elmentené ugyanazt a beállítást. Ahol van, a hozzá tartozó
+panelt is megjeleníti / elrejti.
+
+### set_project
+Beállítja az ablak projektgyökerét: projektfa, ablakcím, értelmező (venv) felismerése, git-figyelő,
+fülfeliratok; a projekt a Legutóbbi projektek közé kerül, a beépített terminál újraindul a mappában.
+
+### open_project_folder
+Mappa megnyitása projektként. Ha már nyitva van egy ablakban, oda vált; ha ez az ablak foglalt
+(másik projekt nyitott fülekkel), új ablakot nyit.
+
+### open_path
+Fájl megnyitása a megfelelő ablakban: ahol már nyitva van, vagy amelyik projekthez tartozik; ha
+egyikhez sem, a fájl projektgyökerét megkeresve új ablakot nyithat.
+
+### open_file
+Egy fájl megnyitása fülként ebben az ablakban (ha már nyitva van, csak odavált). Bekötődik a
+fülcím, a kurzorpozíció, a Problémák panel, a mentetlen-szöveg vészmentés, a súgó és a ⓘ / Ⓒ jelek.
+
+### save_editor
+Egy fül mentése. Mentés előtt a lemezen lévő előző állapotot, utána az új tartalmat a helyi
+előzmények közé teszi, és törli a vészmentést. Az automatikus mentés is ezt hívja
+(„automatikus mentés” forrással).
+
+### save_current_file
+Az aktuális fül mentése (Ctrl+S) – a `save_editor`-t hívja.
+
+### switch_branch
+Ágváltás a Beállítások → Git szerinti módon: VSCode-szerűen (a változások jönnek, ütközésnél
+kérdez: Stash & Checkout / Migrate / Force), mindig kérdezve, vagy ágonkénti automatikus
+félretétellel (auto-stash). Előtte a mentetlen fülekre rákérdez, utána újratölti a nyitott fájlokat.
+
+### create_branch
+Új helyi ág: a jelenlegi ágból („Új ág létrehozása…”), vagy `choose_base=True`-val egy választott
+ágból („Új ág innen…”, `NewBranchDialog`). Mindkettő az előzményekkel együtt ágazik le, és át is vált.
+
+### _after_branch_change
+Ágváltás / git-művelet után újratölti a nyitott fájlokat a lemezről. Ami az új ágon nem létezik,
+annak a füle nyitva marad, áthúzva, pirosan (mentéssel újra létrehozható).
+
+### resolve_conflicts
+Ütközésnél a „Javítás”: megnyitja az ütköző fájlokat, és az első `<<<<<<<` jelre ugrik; a
+szerkesztő fölött megjelenik a sárga ütközéssáv.
+
+### accept_conflict
+Az ütközéssáv „Elfogad” gombja: ellenőrzi, maradt-e ütközésjel, ment, `git add`-dal feloldottnak
+jelöli; az utolsó fájl után magától befejezi az áthozást / kiválogatást.
+
+### session_state
+Az ablak visszaállítható állapota: projekt, nyitott fájlok, aktív fül, kurzorpozíciók (a nem
+mentett szöveg nem kerül bele).
+
+### restore_session
+Induláskor a Beállítások → Általános → Indításkor szerint visszanyitja a legutóbbi ablakokat
+(projekt + fájlok, csak projekt, vagy semmi).
+
+### quit_all
+Fájl → Kilépés (Ctrl+Q): minden ablak állapotát elmenti, majd mindet bezárja. Ha egy ablakban a
+mentésre rákérdezésnél Mégse a válasz, a kilépés megáll.
+
+### offer_recovery
+Induláskor: ha az előző futásból vészmentés maradt (összeomlás, kilövés), felajánlja a nem mentett
+szövegek visszaállítását (Visszaállítás / Elvetés / Később).
+
+### show_local_history
+Az aktuális (vagy megadott) fül helyi előzményei: `LocalHistoryDialog`.
+
+### explain_symbol
+A ⓘ / Ⓒ jelre kattintva: kiolvassa a sorban kezdődő függvény / osztály kódját, megnyitja jobb
+oldalt a Magyarázat panelt, és átadja neki (az `ExplainPanel` dönti el: readme vagy Claude).
+
+### fix_invisibles_in_current
+Kód → Láthatatlan karakterek javítása: a szóköznek álcázott karaktereket (pl. NBSP) sima szóközre
+cseréli, a láthatatlanokat (pl. nulla szélességű szóköz, BOM) törli – egy lépésben, Ctrl+Z-vel
+visszavonható.
+
+### format_current_file
+Ruff: javítás és formázás (Ctrl+Shift+I) – a javítható hibákat kijavítja, majd formáz; egy
+visszavonható lépésben cseréli a szöveget.
+
+### current_python
+A projekthez használt Python: a kézzel választott értelmező, vagy a projekt venv-je, vagy a
+rendszer Pythonja.
+
+### run_current
+F5: a Beállítások → Futtatás szerint a beépített terminálban vagy külső terminálablakban futtatja
+az aktuális .py fájlt, a projekt Pythonjával.
+
+### closeEvent
+Ablak bezárása: a mentetlen fülekre rákérdez; az utolsó ablaknál elmenti a munkamenetet, törli a
+vészmentéseket, leállítja a háttérfolyamatokat (git-figyelő, terminál, magyarázat).
+
+
+## ui/editor.py – CodeEditor
+
+### CodeEditor
+A kódszerkesztő (`QPlainTextEdit`): sorszámok, szintaxis-kiemelés, élő Python- és Ruff-ellenőrzés
+(aláhúzás + ErrorLens), láthatatlan karakterek jelzése, súgó rámutatáskor, ⓘ / Ⓒ jelek.
+
+### toPlainText
+A szöveg úgy, ahogy a fájlban van. A Qt saját változata a nem törhető szóközt (NBSP) csendben sima
+szóközre cserélné – a mentés így észrevétlenül átírná a fájlt, a Python / Ruff sem látná a hibát.
+
+### replace_text
+A teljes szöveg cseréje egyetlen visszavonható lépésben, a kurzor és a görgetés megtartásával
+(formázás, újratöltés, visszaállítás).
+
+### reload_from_disk
+Újratölti a fájlt a lemezről (pl. ágváltás után); True, ha változott a tartalom.
+
+### _paint_invisibles
+Szóköz ·, tabulátor → jelzése a választott mód szerint (sorvégi / kijelöléskor / mindig), és a
+gyanús Unicode-karakterek piros keretezése.
+
+### _paint_info_marks
+A `def` / `class` sorok végén a jel: kék ⓘ, ha a readme leírja (helyi), narancs Ⓒ, ha Claude
+magyarázná. Kattintásra az `explain_requested` jelzés indul.
+
+### _request_hover
+Rámutatáskor a név alatti szót a háttérben futó jedi-vel kereti meg (`hover.HoverService`); a
+buborék akkor jelenik meg, ha az egér még ott van.
+
+
+## ui/git_ops.py – git-műveletek
+
+### merge_into_current
+Áthozás (`git merge --no-ff`) a jelenlegi ágba. Az ág saját fájljai (`BRANCH_OWN_FILES`, pl.
+`app_version.py`) a célág változatában maradnak. Eredmény: ok / uptodate / conflict / error.
+
+### pick_commits
+Kiválogatás (`git cherry-pick`) – a kijelölt commitokat egyenként, a legrégebbitől viszi át
+ugyanazzal a címmel és tartalommal. Ütközésnél megáll; az ütközéssáv Elfogad gombja után folytatja.
+
+### ahead_count
+Hány commit hozható át egy másik ágból a célágba – a már kiválogatottak (cherry-pick) nélkül. Ebből
+lesz az Áthozás menü „(N új commit)” felirata, és ha 0, a gomb inaktív.
+
+### incoming_details
+A Kiválogatás egyesével ablak listája: az áthozható commitok azonosítóval, címmel, tartalommal és
+időponttal (a már kiválogatottak nélkül).
+
+### changed_files
+Két állapot között változott fájlok listája (új / módosult / törölt / átnevezett) a commit-nézethez.
+
+### stash_and_switch
+Félretétel és váltás (Stash & Checkout): a változások az ághoz címkézett stash-be kerülnek;
+visszaváltáskor visszakérhetők.
+
+
+## ui/local_history.py – helyi előzmények, mentés
+
+### record
+Új helyi előzmény-bejegyzés egy fájlról (ha változott a tartalom). Automatikus mentésből
+legfeljebb 5 percenként; a régi bejegyzéseket a beállított korlátok szerint törli.
+
+### write_backup
+Vészmentés: a nem mentett szöveg atomikusan a backup mappába kerül (a folyamat azonosítójával,
+hogy egy párhuzamosan futó példány ne higgye összeomlásnak).
+
+### backups
+Az előző futásból megmaradt vészmentések – amit indításkor az `offer_recovery` felajánl.
+
+
+## ui/explain.py – kódmagyarázat
+
+### ExplainPanel
+A jobb oldali Magyarázat panel. Először a readme-ben keres leírást (ⓘ, helyi); ha nincs, Claude
+Code-ot kérdez (Ⓒ) – előtte rákérdez, mert az előfizetés keretéből megy. A válaszokat megjegyzi.
+
+### readme_section
+A projekt readme-jének az a része, amelyik a nevet leírja: a névvel kezdődő `###` szakasz, vagy
+azok a bekezdések, amelyekben a név kódként szerepel.
+
+### mark_kind
+Melyik jel kerüljön a `def` sor végére: „readme” (ⓘ), „claude” (Ⓒ), vagy egyik sem – a
+Beállítások → Kódmagyarázat → A magyarázat forrása szerint.
+
+
+## ui/hover.py – súgó rámutatáskor
+
+### HoverService
+Egyetlen háttérszálon futtatja a jedi-t: egy névre mutatva megkeresi a definícióját, és visszaadja
+az aláírást, a docstringet (ha nincs, a definíció fölötti `#` megjegyzést) és a helyét.
+

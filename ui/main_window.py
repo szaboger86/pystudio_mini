@@ -34,13 +34,14 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_NAME
-from ui import git_ops, local_history, session, view_prefs
+from ui import explain, git_ops, local_history, session, view_prefs
 from ui.about_dialog import AboutDialog
 from ui.branch_switch_dialog import BranchSwitchDialog, NewBranchDialog
 from ui.color_scheme import themed_icon
 from ui.conflict_bar import ConflictBar
 from ui.desktop import open_path, show_in_folder
 from ui.editor import CodeEditor
+from ui.explain import ExplainPanel
 from ui.git import (
     GIT,
     GitInfo,
@@ -51,6 +52,7 @@ from ui.git import (
 )
 from ui.git_panel import GitPanel
 from ui.history_dialog import LocalHistoryDialog
+from ui.hover import available as hover_available
 from ui.icons import icon as own_icon
 from ui.interpreter import (
     find_project_root,
@@ -209,6 +211,12 @@ class MiniIDE(QMainWindow):
         self.view_lens_action = view_toggle(
             "Hibák a sor végén (ErrorLens)", self._set_error_lens_enabled
         )
+        self.view_hover_action = view_toggle(
+            "Súgó rámutatáskor (docstring, aláírás)", self._set_hover_enabled
+        )
+        if not hover_available():
+            self.view_hover_action.setEnabled(False)
+            self.view_hover_action.setText("Súgó rámutatáskor – telepítsd: sudo apt install python3-jedi")
         self.preview_action = view_toggle(
             "Előnézet (Markdown, HTML)", self._set_preview_visible, "Ctrl+Shift+V"
         )
@@ -321,6 +329,11 @@ class MiniIDE(QMainWindow):
         self.editor_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.editor_splitter.addWidget(editor_box)
         self.editor_splitter.addWidget(self.preview)
+        # Magyarázat (Claude) – az Előnézet mellett; a def sorok ⓘ jele nyitja meg
+        self.explain_panel = ExplainPanel()
+        self.explain_panel.close_requested.connect(self.explain_panel.hide)
+        self.explain_panel.hide()
+        self.editor_splitter.addWidget(self.explain_panel)
         self.editor_splitter.setCollapsible(0, False)
         self.editor_splitter.setSizes([600, 400])
 
@@ -427,6 +440,7 @@ class MiniIDE(QMainWindow):
         view_menu.addSeparator()
         view_menu.addAction(self.view_ruff_action)
         view_menu.addAction(self.view_lens_action)
+        view_menu.addAction(self.view_hover_action)
         invisible_menu = view_menu.addMenu("Láthatatlan karakterek")
         invisible_menu.setToolTipsVisible(True)
         for action in self.whitespace_actions.values():
@@ -523,6 +537,7 @@ class MiniIDE(QMainWindow):
             (self.view_statusbar_action, view_prefs.STATUSBAR, self.statusBar().setVisible),
             (self.view_ruff_action, view_prefs.RUFF, None),
             (self.view_lens_action, view_prefs.ERROR_LENS, None),
+            (self.view_hover_action, view_prefs.HOVER, None),
             (self.preview_action, view_prefs.PREVIEW, self.preview.setVisible),
         ):
             on = view_prefs.enabled(key)
@@ -601,6 +616,14 @@ class MiniIDE(QMainWindow):
                 editor = window.tabs.widget(i)
                 if isinstance(editor, CodeEditor):
                     editor.set_ruff_enabled(on)
+
+    @staticmethod
+    def _set_hover_enabled(on: bool):
+        view_prefs.set_enabled(view_prefs.HOVER, on)
+        for window in _windows:
+            window.view_hover_action.blockSignals(True)
+            window.view_hover_action.setChecked(on)
+            window.view_hover_action.blockSignals(False)
 
     @staticmethod
     def _set_error_lens_enabled(on: bool):
@@ -830,6 +853,9 @@ class MiniIDE(QMainWindow):
         )
         editor.cursorPositionChanged.connect(self._update_cursor_label)
         editor.textChanged.connect(self._on_editor_text_changed)
+        editor.explain_requested.connect(lambda line, ed=editor: self.explain_symbol(ed, line))
+        if hasattr(editor, "hover_context"):
+            editor.hover_context = lambda: (self.project_root, self.current_python())
         editor.diagnostics_changed.connect(
             lambda items, ed=editor: self.problems.set_problems(
                 ed.file_path, items, self._location_label(ed.file_path)
@@ -2161,6 +2187,25 @@ class MiniIDE(QMainWindow):
             self._flash(f"Visszaállítva egy korábbi változatra: {editor.file_path.name} – "
                         "mentéssel lesz végleges (Ctrl+Z: visszavonás)", 8000)
 
+    def explain_symbol(self, editor: CodeEditor, line: int):
+        """ⓘ a def / class sor végén: Claude részletes magyarázata jobb oldalt."""
+        symbol = explain.symbol_at_line(editor.toPlainText(), line)
+        if symbol is None:
+            self._flash("Ebben a sorban nem találok def / class definíciót", 4000)
+            return
+        name, source = symbol
+        if not self.explain_panel.isVisible():
+            self.explain_panel.show()
+            # A szerkesztő 55%, a jobb oldali panelek (Előnézet, Magyarázat) osztoznak a többin
+            splitter = self.editor_splitter
+            total = sum(splitter.sizes())
+            side = [i for i in range(1, splitter.count()) if splitter.widget(i).isVisible()]
+            splitter.setSizes([int(total * 0.55)] + [
+                int(total * 0.45 / len(side)) if i in side else 0 for i in range(1, splitter.count())
+            ])
+        label = self._relative(editor.file_path) if self.project_root else editor.file_path.name
+        self.explain_panel.explain(name, source, editor.toPlainText(), str(label), self.project_root)
+
     def _tab_context_menu(self, pos):
         index = self.tabs.tabBar().tabAt(pos)
         editor = self.tabs.widget(index)
@@ -2260,6 +2305,7 @@ class MiniIDE(QMainWindow):
             session.save_session([self.session_state()])
         self._backup_timer.stop()
         self._autosave_timer.stop()
+        self.explain_panel.shutdown()
         for i in range(self.tabs.count()):
             editor = self.tabs.widget(i)
             if isinstance(editor, CodeEditor):
