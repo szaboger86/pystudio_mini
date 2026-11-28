@@ -59,6 +59,7 @@ class BranchGrid(QWidget):
     switch_requested = Signal(str)  # helyi ágra váltás
     track_requested = Signal(str)  # csak fent lévő ág: helyi pár létrehozása + váltás
     fetch_requested = Signal()  # ⇣ Letöltés a GitHubról
+    compare_requested = Signal(str)  # ⓘ: a helyi ág és a távoli pár eltérő commitjai
 
     def __init__(
         self,
@@ -100,6 +101,13 @@ class BranchGrid(QWidget):
             }}
             QToolButton#fetchButton {{ border: none; padding: 2px 8px; font-weight: bold; }}
             QToolButton#fetchButton:hover {{
+                background: palette(highlight); color: palette(highlighted-text); border-radius: 3px;
+            }}
+            QToolButton#infoButton {{
+                border: none; padding: 0px 6px; margin-right: 6px; color: {PALETTE["menu-header"]};
+                font-weight: bold;
+            }}
+            QToolButton#infoButton:hover {{
                 background: palette(highlight); color: palette(highlighted-text); border-radius: 3px;
             }}
             """
@@ -226,7 +234,8 @@ class BranchGrid(QWidget):
                 "↑ = itt van, még nincs feltöltve · ↓ = a GitHubon van, itt még nincs\n"
                 "Frissítés / feltöltés: Git panel"
             )
-            return self._remote_row(label, state_text(state))
+            differs = state is not None and state != (0, 0)
+            return self._remote_row(label, state_text(state), name if differs else None)
 
         # Csak fent van: ez az egyetlen kattintható sor a jobb oldalon
         if not remote_actions:
@@ -243,7 +252,9 @@ class BranchGrid(QWidget):
         button.clicked.connect(lambda _c=False, b=name: self.track_requested.emit(b))
         return button
 
-    def _remote_row(self, name_label: QLabel, state: str) -> QWidget:
+    def _remote_row(
+        self, name_label: QLabel, state: str, compare: str | None = None
+    ) -> QWidget:
         """Távoli sor: név balra, állapot jobbra – egy összefüggő, halvány sávban."""
         row = QWidget()
         row.setObjectName("remoteRow")
@@ -255,4 +266,15 @@ class BranchGrid(QWidget):
         box.addWidget(name_label)
         box.addStretch(1)
         box.addWidget(self._label(state, "remoteState"))
+        if compare is not None:
+            # Eltérésnél ⓘ: a sor maga továbbra sem kattintható, csak ez a gomb
+            info = QToolButton()
+            info.setObjectName("infoButton")
+            info.setText("ⓘ")
+            info.setCursor(Qt.CursorShape.PointingHandCursor)
+            info.setToolTip("Az eltérő commitok egyenként, összehasonlítással")
+            info.clicked.connect(
+                lambda _c=False, b=compare: self.compare_requested.emit(b)
+            )
+            box.addWidget(info)
         return row

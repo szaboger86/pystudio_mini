@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 from app_version import APP_NAME
 from ui import explain, git_ops, local_history, session, view_prefs
 from ui.about_dialog import AboutDialog
+from ui.branch_compare import BranchCompareDialog
 from ui.branch_grid import BranchGrid
 from ui.branch_switch_dialog import BranchSwitchDialog, NewBranchDialog
 from ui.color_scheme import themed_icon
@@ -1659,10 +1660,18 @@ class MiniIDE(QMainWindow):
         if remote:
             grid.track_requested.connect(lambda b: later(self._track_remote_branch, remote, b))
         grid.fetch_requested.connect(lambda: later(self.git_panel.do_fetch))
+        if remote:
+            grid.compare_requested.connect(lambda b: later(self._compare_with_remote, remote, b))
 
         action = QWidgetAction(menu)
         action.setDefaultWidget(grid)
         menu.addAction(action)
+
+    def _compare_with_remote(self, remote: str, branch: str):
+        """ⓘ az ágmenüben: a helyi ág és a GitHubon lévő párja közti eltérő commitok."""
+        root = self.git.root
+        if root is not None:
+            BranchCompareDialog(self, root, branch, remote).exec()
 
     def _track_remote_branch(self, remote: str, branch: str):
         root = self.git.root

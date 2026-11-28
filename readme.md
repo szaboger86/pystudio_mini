@@ -84,7 +84,8 @@ pystudio_mini/
 Git (állapotsor bal oldala): ág neve, ● módosított, +új fájlok, ✔ tiszta, ⚠ ütközés.
 Kattintásra két oszlop (ui/branch_grid.py): bal oldalt a helyi ágak (váltás), jobb oldalt a
 távoli ágak csak támpontként – kattintani ott csak a csak fent lévő ágra lehet (helyi pár
-létrehozása); alatta új ág, git init.
+létrehozása). Eltérésnél ⓘ: az eltérő commitok egyenként, összehasonlítással
+(ui/branch_compare.py). Alatta új ág, git init.
 Ágváltáskor a nem mentett fájlokat menteni kell; utána a nyitott fájlok újratöltődnek.
 Nem commitolt változások ágváltáskor (Beállítások → Git), alapból VSCode-szerűen:
   a változások jönnek az új ágra (git switch); ütközésnél kérdez:

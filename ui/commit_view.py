@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import difflib
 from collections.abc import Callable
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import (
@@ -45,6 +46,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ui import git_ops
 from ui.git_ops import FileChange
 from ui.settings import diff_layout, git_tab_width
 from ui.theme import color
@@ -242,35 +244,54 @@ class SideBySide(QWidget):
         self.next_button.setEnabled(current < len(self._change_rows) - 1)
 
 
-class ChangesDialog(QDialog):
-    """Összesítés + Összehasonlítás fül. load(fájl) → (régi tartalom, új tartalom);
-    None = az adott oldalon nincs ilyen fájl."""
+def fit_to_window(dialog: QWidget, parent: QWidget | None) -> None:
+    """Induláskor a főablak ~90%-a: kényelmesen elfér a két oldal egymás mellett."""
+    window = parent.window() if parent is not None else None
+    if window is not None:
+        size = window.size()
+        dialog.resize(max(900, int(size.width() * 0.9)), max(600, int(size.height() * 0.9)))
+    else:
+        dialog.resize(1200, 760)
 
-    def __init__(
-        self,
-        parent: QWidget | None,
-        title: str,
-        summary: str,
-        files: list[FileChange],
-        load: Callable[[FileChange], tuple[str | None, str | None]],
-        old_label: str,
-        new_label: str,
-        note: str = "",
-        start_on_compare: bool = False,
-    ) -> None:
+
+def commit_content(root: Path, sha: str) -> dict:
+    """Egy commit megjelenítéséhez kellő adatok (ChangesView.set_content / ChangesDialog).
+    Merge commitnál a bal oldal az első szülő – így az látszik, mi jött át."""
+    parent = git_ops.commit_parent(root, sha)
+    note = ""
+    if git_ops.is_merge_commit(root, sha):
+        note = (
+            f"<b>Összefésülő (merge) commit.</b> A bal oldal a célág áthozás előtti állapota "
+            f"(első szülő, {parent[:7]}), a jobb az áthozás utáni – így az látszik, mi jött át."
+        )
+    return {
+        "summary": git_ops.commit_summary(root, sha),
+        "files": git_ops.changed_files(root, parent, sha),
+        "load": lambda f: (git_ops.file_at(root, parent, f.old_path), git_ops.file_at(root, sha, f.path)),
+        "old_label": f"Előtte ({parent[:7]})" if parent else "Előtte (üres – ez az első commit)",
+        "new_label": f"Utána ({sha[:7]})",
+        "note": note,
+    }
+
+
+class ChangesView(QWidget):
+    """Összesítés + Összehasonlítás fül, újratölthető tartalommal (set_content).
+    load(fájl) → (régi tartalom, új tartalom); None = az adott oldalon nincs ilyen fájl.
+    Használja: ChangesDialog (egy commit / egy fájl) és BranchCompareDialog (ui/branch_compare.py)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle(title)
-        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
-        self._files, self._load = files, load
-        self._old_label, self._new_label = old_label, new_label
-        self._fit_to_window(parent)
+        self._files: list[FileChange] = []
+        self._load: Callable[[FileChange], tuple[str | None, str | None]] = lambda _f: (None, None)
+        self._old_label = self._new_label = ""
 
         layout = QVBoxLayout(self)
-        if note:
-            hint = QLabel(note)
-            hint.setWordWrap(True)
-            hint.setObjectName("settingsDescriptionLabel")
-            layout.addWidget(hint)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.hint = QLabel()
+        self.hint.setWordWrap(True)
+        self.hint.setObjectName("settingsDescriptionLabel")
+        self.hint.hide()
+        layout.addWidget(self.hint)
 
         self.tabs = QTabWidget()
         # Beállítások → Megjelenés → Git nézet: széles (fele-fele) vagy keskeny fülek
@@ -279,7 +300,7 @@ class ChangesDialog(QDialog):
         layout.addWidget(self.tabs, 1)
 
         # --- Összesítés: a git saját kimenete; dupla klikk egy fájl sorára → összehasonlítás
-        self.summary = QPlainTextEdit(summary)
+        self.summary = QPlainTextEdit()
         self.summary.setReadOnly(True)
         self.summary.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.summary.setFont(_mono_font())
@@ -291,6 +312,33 @@ class ChangesDialog(QDialog):
         # --- Összehasonlítás: fájllista | előtte – utána
         compare = QSplitter(Qt.Orientation.Horizontal)
         self.file_list = QListWidget()
+        self.file_list.currentRowChanged.connect(self._show_file)
+        compare.addWidget(self.file_list)
+        self.side = SideBySide()
+        compare.addWidget(self.side)
+        compare.setStretchFactor(1, 1)
+        compare.setSizes([260, 1000])
+        self.tabs.addTab(compare, "Összehasonlítás")
+
+    def set_content(
+        self,
+        summary: str,
+        files: list[FileChange],
+        load: Callable[[FileChange], tuple[str | None, str | None]],
+        old_label: str,
+        new_label: str,
+        note: str = "",
+        start_on_compare: bool | None = None,
+    ) -> None:
+        """Új tartalom (pl. másik commit). start_on_compare=None: a fül marad, ahol volt."""
+        self._files, self._load = files, load
+        self._old_label, self._new_label = old_label, new_label
+        self.hint.setText(note)
+        self.hint.setVisible(bool(note))
+        self.summary.setPlainText(summary)
+
+        self.file_list.blockSignals(True)
+        self.file_list.clear()
         for change in files:
             item = QListWidgetItem(self._file_text(change))
             item.setToolTip(
@@ -300,27 +348,25 @@ class ChangesDialog(QDialog):
             if change.status in STATUS_COLORS:
                 item.setForeground(color(STATUS_COLORS[change.status]))
             self.file_list.addItem(item)
-        self.file_list.currentRowChanged.connect(self._show_file)
-        compare.addWidget(self.file_list)
-        self.side = SideBySide()
-        compare.addWidget(self.side)
-        compare.setStretchFactor(1, 1)
-        compare.setSizes([260, 1000])
-        self.tabs.addTab(compare, f"Összehasonlítás ({len(files)} fájl)")
-
-        bottom = QHBoxLayout()
-        bottom.addStretch(1)
-        close = QPushButton("Bezárás")
-        close.clicked.connect(self.reject)
-        bottom.addWidget(close)
-        layout.addLayout(bottom)
+        self.file_list.blockSignals(False)
+        self.tabs.setTabText(1, f"Összehasonlítás ({len(files)} fájl)")
 
         if files:
             self.file_list.setCurrentRow(0)
+            self._show_file(0)
         else:
             self.side.show_message("Nincs változott fájl.")
-        if start_on_compare:
-            self.tabs.setCurrentIndex(1)
+        if start_on_compare is not None:
+            self.tabs.setCurrentIndex(1 if start_on_compare else 0)
+
+    def show_message(self, text: str) -> None:
+        """Üres állapot (nincs mit mutatni)."""
+        self._files = []
+        self.hint.hide()
+        self.summary.setPlainText(text)
+        self.file_list.clear()
+        self.tabs.setTabText(1, "Összehasonlítás")
+        self.side.show_message(text)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -333,15 +379,6 @@ class ChangesDialog(QDialog):
         width = max(120, self.tabs.width() // max(1, self.tabs.count()) - extra)
         bar.setStyleSheet(f"QTabBar::tab {{ width: {width}px; }}")
 
-    def _fit_to_window(self, parent: QWidget | None) -> None:
-        """Induláskor a főablak ~90%-a: kényelmesen elfér a két oldal egymás mellett."""
-        window = parent.window() if parent is not None else None
-        if window is not None:
-            size = window.size()
-            self.resize(max(900, int(size.width() * 0.9)), max(600, int(size.height() * 0.9)))
-        else:
-            self.resize(1200, 760)
-
     @staticmethod
     def _file_text(change: FileChange, counts: tuple[int, int] | None = None) -> str:
         text = f"{change.status}   {change.path}"
@@ -350,7 +387,7 @@ class ChangesDialog(QDialog):
         return text
 
     def _show_file(self, row: int) -> None:
-        if row < 0:
+        if row < 0 or row >= len(self._files):
             return
         change = self._files[row]
         old, new = self._load(change)
@@ -368,3 +405,36 @@ class ChangesDialog(QDialog):
                     self.tabs.setCurrentIndex(1)
                     return
         QPlainTextEdit.mouseDoubleClickEvent(self.summary, event)
+
+
+class ChangesDialog(QDialog):
+    """Egy commit vagy egy nem commitolt fájl változásai külön ablakban (ChangesView + Bezárás)."""
+
+    def __init__(
+        self,
+        parent: QWidget | None,
+        title: str,
+        summary: str,
+        files: list[FileChange],
+        load: Callable[[FileChange], tuple[str | None, str | None]],
+        old_label: str,
+        new_label: str,
+        note: str = "",
+        start_on_compare: bool = False,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
+        fit_to_window(self, parent)
+
+        layout = QVBoxLayout(self)
+        self.view = ChangesView()
+        layout.addWidget(self.view, 1)
+        bottom = QHBoxLayout()
+        bottom.addStretch(1)
+        close = QPushButton("Bezárás")
+        close.clicked.connect(self.reject)
+        bottom.addWidget(close)
+        layout.addLayout(bottom)
+
+        self.view.set_content(summary, files, load, old_label, new_label, note, start_on_compare)
