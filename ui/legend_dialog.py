@@ -290,6 +290,12 @@ def _sections() -> list[Section]:
                     "",
                     "szerkesztő, def / class sor",
                 ),
+                (
+                    "✨",
+                    "AI-segéd (Claude): commit üzenet, ellenőrzés commit előtt, hiba magyarázata",
+                    "",
+                    "Git panel; Problémák / szerkesztő jobb klikk",
+                ),
             ),
         ),
     ]

@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_NAME
-from ui import explain, fonts, git_ops, local_history, session, view_prefs
+from ui import ai, explain, fonts, git_ops, local_history, session, view_prefs
 from ui.about_dialog import AboutDialog
 from ui.branch_compare import BranchCompareDialog
 from ui.branch_grid import BranchGrid
@@ -342,6 +342,8 @@ class MiniIDE(QMainWindow):
         self.git_panel.open_file = self.open_file
         self.git_panel.flash = self._flash
         self.git_panel.resolve_conflicts = self.resolve_conflicts
+        self.git_panel.ai_review = self.run_ai_review
+        self.git_panel.current_file = self._current_rel_file
         self.project_tree.add_view(self.git_panel, "Git")
         # Oldalsáv harmadik nézete: keresés és csere a projektben (ui/search_panel.py)
         self.search_panel = SearchPanel()
@@ -397,6 +399,7 @@ class MiniIDE(QMainWindow):
         # Magyarázat (Claude) – az Előnézet mellett; a def sorok ⓘ jele nyitja meg
         self.explain_panel = ExplainPanel()
         self.explain_panel.close_requested.connect(self.explain_panel.hide)
+        self.explain_panel.goto_requested.connect(self._goto_from_ai)
         self.explain_panel.hide()
         self.editor_splitter.addWidget(self.explain_panel)
         self.editor_splitter.setCollapsible(0, False)
@@ -407,6 +410,7 @@ class MiniIDE(QMainWindow):
 
         self.problems = ProblemsPanel()
         self.problems.problem_activated.connect(self._goto_problem)
+        self.problems.explain_requested.connect(self.explain_problem)
         self.problems.count_changed.connect(self._update_problems_title)
 
         # Alsó panel: Terminál és Problémák fül
@@ -1071,6 +1075,7 @@ class MiniIDE(QMainWindow):
         editor.cursorPositionChanged.connect(self._update_cursor_label)
         editor.textChanged.connect(self._on_editor_text_changed)
         editor.explain_requested.connect(lambda line, ed=editor: self.explain_symbol(ed, line))
+        editor.error_explain_requested.connect(lambda diag, ed=editor: self.explain_problem(ed.file_path, diag))
         if hasattr(editor, "hover_context"):
             editor.hover_context = lambda: (self.project_root, self.current_python())
         editor.diagnostics_changed.connect(
@@ -2451,6 +2456,67 @@ class MiniIDE(QMainWindow):
             name, source, editor.toPlainText(), str(label), self.project_root,
             qualname=qualname, rel_path=rel_path,
         )
+
+    # ------------------------------------------------------------ ✨ AI (ui/ai.py)
+
+    def _show_ai_panel(self):
+        if not self.explain_panel.isVisible():
+            self.explain_panel.show()
+            splitter = self.editor_splitter
+            total = sum(splitter.sizes())
+            side = [i for i in range(1, splitter.count()) if splitter.widget(i).isVisible()]
+            splitter.setSizes([int(total * 0.55)] + [
+                int(total * 0.45 / len(side)) if i in side else 0 for i in range(1, splitter.count())
+            ])
+
+    def explain_problem(self, path: Path, diag: dict):
+        """✨ Mit jelent? – a Ruff- / Python-hiba magyarázata a környező kód alapján."""
+        path = Path(path)
+        idx = self._tab_index_of(path.resolve())
+        editor = self.tabs.widget(idx) if idx != -1 else None
+        if isinstance(editor, CodeEditor):
+            text = editor.toPlainText()
+        else:
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                self._flash("A fájl nem olvasható")
+                return
+        label = path.relative_to(self.project_root).as_posix() if (
+            self.project_root and is_within(path, self.project_root)) else path.name
+        code = diag.get("code") or ""
+        rule = ai.ruff_rule_text(code) if diag.get("source", "ruff") == "ruff" else ""
+        prompt = ai.error_prompt(diag, label, text, rule)
+        self._show_ai_panel()
+        title = f"✨ Mit jelent? – {code + ': ' if code else ''}{diag['message']}"
+        self.explain_panel.run_ai(title[:140], prompt, "error",
+                                  question=f"{label}, {diag['location']['row']}. sor")
+
+    def run_ai_review(self, title: str, prompt: str, question: str = ""):
+        self._show_ai_panel()
+        self.explain_panel.run_ai(title, prompt, None, question=question)
+
+    def _current_rel_file(self) -> str | None:
+        editor = self.tabs.currentWidget()
+        if isinstance(editor, CodeEditor) and self.project_root and is_within(editor.file_path, self.project_root):
+            return editor.file_path.relative_to(self.project_root).as_posix()
+        return None
+
+    def _goto_from_ai(self, rel_path: str, line: int):
+        """A ✨ válaszban kattintott `fájl:sor` hivatkozás megnyitása."""
+        candidates = []
+        if self.project_root:
+            candidates.append(self.project_root / rel_path)
+            candidates += sorted(self.project_root.rglob(Path(rel_path).name))[:5]
+        target = next((c for c in candidates if c.is_file() and str(c).endswith(rel_path)), None)
+        target = target or next((c for c in candidates if c.is_file()), None)
+        if target is None:
+            self._flash(f"Nem találom: {rel_path}")
+            return
+        self.open_file(target)
+        editor = self.tabs.currentWidget()
+        if isinstance(editor, CodeEditor):
+            editor.goto(line, 1)
 
     def _tab_context_menu(self, pos):
         index = self.tabs.tabBar().tabAt(pos)

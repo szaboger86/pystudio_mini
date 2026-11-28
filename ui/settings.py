@@ -755,6 +755,16 @@ class SettingsDialog(QDialog):
             note.setContentsMargins(26, 0, 0, 4)
             layout.addWidget(note)
 
+        layout.addWidget(self._create_section_title("Modell"))
+        models = {key: label for key, (label, _hint) in explain.MODELS.items()}
+        radios = self._radio_group(page, models, explain.model(),
+                                   lambda key: explain.set_value("explain/model", key))
+        for radio, (_label, hint) in zip(radios, explain.MODELS.values(), strict=True):
+            layout.addWidget(radio)
+            note = self._create_description_label(hint)
+            note.setContentsMargins(26, 0, 0, 4)
+            layout.addWidget(note)
+
         layout.addWidget(self._create_section_title("Hova mentse a magyarázatokat"))
         stores = {key: label for key, (label, _hint) in explain.STORE_MODES.items()}
         radios = self._radio_group(page, stores, explain.store_mode(),

@@ -47,7 +47,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ui import git_ops
+from ui import ai, git_ops
 from ui.commit_view import ChangesDialog, commit_content
 from ui.git import is_valid_branch_name, local_branches
 from ui.merge_dialog import MergeDialog
@@ -70,6 +70,11 @@ class GitPanel(QWidget):
         self.open_file: Callable[[Path], None] = lambda _p: None
         self.flash: Callable[[str], None] = lambda _msg: None
         self.resolve_conflicts: Callable[[list[str]], None] = lambda _files: None
+        # ✨ Ellenőrzés: a főablak a jobb oldali AI-panelen futtatja (cím, prompt)
+        self.ai_review: Callable[[str, str, str], None] = lambda _title, _prompt, _question: None
+        # A szerkesztőben nyitott fájl útja a projekten belül (None: nincs / projekten kívül)
+        self.current_file: Callable[[], str | None] = lambda: None
+        self._message_job: ai.ClaudeJob | None = None
         self._stale = True
 
         # --- commit: cím (kötelező, az üzenet első sora) + leírás (opcionális, üres sor után)
@@ -95,6 +100,29 @@ class GitPanel(QWidget):
         self.snapshot_button = QPushButton("Pillanatkép")
         self.snapshot_button.setToolTip("Minden változás egy kattintással egy „WIP: pillanatkép” commitba")
         self.snapshot_button.clicked.connect(self.do_snapshot)
+        # ✨ Commit üzenet a diffből – a Cím mező mellett
+        self.suggest_button = QToolButton()
+        self.suggest_button.setText("✨")
+        self.suggest_button.setAutoRaise(True)
+        self.suggest_button.setToolTip(
+            "✨ Commit üzenet javaslat a kipipált változásokból (Claude). Kitölti a Cím és a "
+            "Leírás mezőt – átírhatod, a Commit gombot te nyomod meg."
+        )
+        self.suggest_button.clicked.connect(self.suggest_message)
+        # ✨ Ellenőrzés commit előtt – csak rámutat, kódot nem ír
+        # Lenyíló menü: csak az aktív fájl / teljes projekt (a kipipált változások)
+        self.review_button = QToolButton()
+        self.review_button.setText("✨ Ellenőrzés")
+        self.review_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.review_menu = QMenu(self.review_button)
+        self.review_menu.setToolTipsVisible(True)
+        self.review_menu.aboutToShow.connect(self._fill_review_menu)
+        self.review_button.setMenu(self.review_menu)
+        self.review_button.setToolTip(
+            "Átnézés Claude-dal – csak az aktív fájl, vagy a teljes projekt (a kipipált "
+            "változások). Nem használt import, ittmaradt print, ismétlődő vagy túl hosszú kód, "
+            "elírás… Csak rámutat, kattintható fájl:sor hivatkozásokkal – kódot nem ír át."
+        )
         refresh = QToolButton()
         refresh.setText("↻")
         refresh.setToolTip("Frissítés")
@@ -102,6 +130,7 @@ class GitPanel(QWidget):
         refresh.clicked.connect(self.refresh)
         buttons = QHBoxLayout()
         buttons.addWidget(self.commit_button, 1)
+        buttons.addWidget(self.review_button)
         buttons.addWidget(self.snapshot_button)
         buttons.addWidget(refresh)
 
@@ -201,7 +230,11 @@ class GitPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(6)
-        layout.addWidget(self.title_edit)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(2)
+        title_row.addWidget(self.title_edit, 1)
+        title_row.addWidget(self.suggest_button)
+        layout.addLayout(title_row)
         layout.addWidget(self.message)
         layout.addLayout(buttons)
         layout.addWidget(self.notice)
@@ -232,7 +265,7 @@ class GitPanel(QWidget):
         root = self.root
         is_repo = root is not None and (root / ".git").exists()
         for widget in (self.title_edit, self.message, self.commit_button, self.snapshot_button, self.changes, self.history,
-                       self.merge_button):
+                       self.merge_button, self.suggest_button, self.review_button):
             widget.setEnabled(is_repo)
         if not is_repo:
             self.notice.setText("Ez a projekt nem git repó. (Az állapotsor git-gombjával létrehozható.)")
@@ -677,6 +710,109 @@ class GitPanel(QWidget):
         else:
             QMessageBox.warning(self, "Git", output or "Ismeretlen hiba")
         self.refresh()
+
+    # ---------------------------------------------------------- ✨ AI
+
+    def _ai_diff(self) -> tuple[str, bool] | None:
+        paths = self._checked_paths()
+        if self.root is None or not paths:
+            self.flash("Nincs kipipált változás")
+            return None
+        return ai.checked_diff(self.root, paths)
+
+    def suggest_message(self) -> None:
+        """✨ Commit üzenet: a kipipált változások diffje + a korábbi commitok stílusa."""
+        if self._message_job is not None and self._message_job.running:
+            return
+        found = self._ai_diff()
+        if found is None:
+            return
+        diff, truncated = found
+        if not ai.confirm(self, "Commit üzenet javaslat",
+                          f"A {len(self._checked_paths())} kipipált fájl változásai alapján."):
+            return
+        job = ai.ClaudeJob(self)
+        job.done.connect(self._message_ready)
+        job.failed.connect(self._message_failed)
+        self._message_job = job
+        self.suggest_button.setText("…")
+        self.suggest_button.setEnabled(False)
+        self.flash("✨ Claude írja a commit üzenetet…")
+        job.start(ai.commit_prompt(diff, ai.recent_subjects(self.root), truncated))
+
+    def _message_ready(self, answer: str) -> None:
+        self.suggest_button.setText("✨")
+        self.suggest_button.setEnabled(True)
+        title, body = ai.split_commit_message(answer)
+        if not title:
+            self.flash("Claude nem adott használható üzenetet")
+            return
+        if self.title_edit.text().strip() or self.message.toPlainText().strip():
+            answer_box = QMessageBox.question(
+                self, "Commit üzenet javaslat",
+                f"A Cím / Leírás mezőben már van szöveg. Lecseréljem a javaslatra?\n\n{title}",
+            )
+            if answer_box != QMessageBox.StandardButton.Yes:
+                return
+        self.title_edit.setText(title)
+        self.message.setPlainText(body)
+        self.title_edit.setFocus()
+        self.flash("✨ Javaslat kitöltve – nézd át, írd át, ha kell, és Commit")
+
+    def _message_failed(self, message: str, details: str) -> None:
+        self.suggest_button.setText("✨")
+        self.suggest_button.setEnabled(True)
+        QMessageBox.warning(self, "Commit üzenet javaslat", message + (f"\n\n{details[:800]}" if details else ""))
+
+    def _fill_review_menu(self) -> None:
+        menu = self.review_menu
+        menu.clear()
+        current = self.current_file()
+        single = menu.addAction(f"Csak az aktív fájl: {current}" if current else "Csak az aktív fájl (nincs megnyitva)")
+        single.setToolTip("A szerkesztőben nyitott fájl: ha változott, a változásai, különben az egész "
+                          "fájl. Gyors (~15 mp).")
+        single.setEnabled(bool(current))
+        single.triggered.connect(lambda: self.review_file(current))
+        paths = self._checked_paths()
+        whole = menu.addAction(f"Teljes projekt – a kipipált változások ({len(paths)} fájl)")
+        whole.setToolTip("Commit előtti teljes átnézés: minden kipipált változás egyben. Sok "
+                         "változásnál 1–2 perc is lehet.")
+        whole.setEnabled(bool(paths))
+        whole.triggered.connect(self.review_changes)
+
+    def review_changes(self) -> None:
+        """✨ Ellenőrzés: a kipipált változások diffje (a jobb oldali AI-panelen)."""
+        found = self._ai_diff()
+        if found is None:
+            return
+        diff, truncated = found
+        added, removed = ai.change_size(diff)
+        files = len(self._checked_paths())
+        slow = " Nagy változásnál ez 1–2 perc is lehet." if added + removed > 400 else ""
+        self.ai_review(
+            "✨ Ellenőrzés commit előtt",
+            ai.review_prompt(diff, truncated),
+            f"{files} kipipált fájl, +{added} / −{removed} sor.{slow}",
+        )
+
+    def review_file(self, rel_path: str | None) -> None:
+        """✨ Ellenőrzés: egyetlen fájl – ha változott, a változásai; különben az egész fájl."""
+        if not rel_path or self.root is None:
+            return
+        changed = {c.path for c in git_ops.changes(self.root)}
+        if rel_path in changed:
+            diff, truncated = ai.checked_diff(self.root, [rel_path])
+            added, removed = ai.change_size(diff)
+            self.ai_review(f"✨ Ellenőrzés – {rel_path} (változásai)", ai.review_prompt(diff, truncated),
+                           f"{rel_path}: +{added} / −{removed} sor változás.")
+            return
+        try:
+            text = (self.root / rel_path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            self.flash("A fájl nem olvasható")
+            return
+        self.ai_review(f"✨ Ellenőrzés – {rel_path}", ai.file_review_prompt(rel_path, text),
+                       f"{rel_path}: a teljes fájl ({len(text.splitlines())} sor), nem változott.")
 
     def clear_message(self) -> None:
         self.title_edit.clear()

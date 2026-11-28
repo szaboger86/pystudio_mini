@@ -134,6 +134,26 @@ STORE_MODES = {
 PROJECT_DIR = Path(".pystudio") / "explain"
 
 
+# Modell: modell nélkül a Claude Code az alapértelmezett (legerősebb, hosszan gondolkodó)
+# modellt használja – egy nagy diffre ez percekig tart. A Sonnet ugyanerre ~7 mp.
+MODELS = {
+    "sonnet": ("Sonnet – gyors és alapos (alapértelmezett)", "Pár másodperc, a legtöbb feladatra bőven elég."),
+    "haiku": ("Haiku – a leggyorsabb", "Egyszerű kérdésekre (commit üzenet, hibaüzenet) is jó; néha felületesebb."),
+    "opus": ("Opus – a legalaposabb, de lassú", "Bonyolult kódnál; egy nagy diffre akár percekig is gondolkodhat."),
+}
+DEFAULT_MODEL = "sonnet"
+
+
+def model() -> str:
+    value = str(_settings().value("explain/model", DEFAULT_MODEL))
+    return value if value in MODELS else DEFAULT_MODEL
+
+
+def model_args(effort: str = "low") -> list[str]:
+    """A claude -p modell- és gondolkodási kapcsolói (effort: low / medium / high)."""
+    return ["--model", model(), "--effort", effort]
+
+
 def store_mode() -> str:
     value = str(_settings().value("explain/store", "project"))
     return value if value in STORE_MODES else "project"
@@ -424,9 +444,12 @@ def render_markdown(text: str) -> str:
 # --------------------------------------------------------------------- panel
 
 class ExplainPanel(QWidget):
-    """Jobb oldali panel (az Előnézet mellett): a Claude-magyarázat."""
+    """Jobb oldali panel (az Előnézet mellett): a Claude-magyarázat és a ✨ AI-feladatok
+    (hiba magyarázata, commit előtti ellenőrzés – ui/ai.py) eredménye."""
 
     close_requested = Signal()
+    # A válaszban lévő `fájl:sor` hivatkozásra kattintva (projekt-relatív út, sor 1-től)
+    goto_requested = Signal(str, int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -484,8 +507,11 @@ class ExplainPanel(QWidget):
         self.confirm_box.hide()
         layout.addWidget(self.confirm_box)
         self.view = QTextBrowser()
-        self.view.setOpenExternalLinks(True)
+        self.view.setOpenLinks(False)
+        self.view.anchorClicked.connect(self._on_link)
         layout.addWidget(self.view, 1)
+        self._ai_task: tuple[str, str, str | None] | None = None
+        self._ai_job = None
 
         self._tick = QTimer(self)
         self._tick.setInterval(1000)
@@ -510,6 +536,9 @@ class ExplainPanel(QWidget):
                 project_root: Path | None, qualname: str | None = None,
                 rel_path: str | None = None) -> None:
         """rel_path: a fájl útja a projekten belül (pl. ui/editor.py); None = projekten kívül."""
+        self._ai_task = None
+        if self._ai_job is not None:
+            self._ai_job.stop()
         level = detail()
         saved_path = None
         if store_mode() == "project" and project_root is not None and rel_path:
@@ -600,6 +629,7 @@ class ExplainPanel(QWidget):
             "--strict-mcp-config",       # MCP-szerverek nélkül
             "--no-session-persistence",  # ne kerüljön a Claude Code munkamenetei közé
             "--output-format", "text",
+            *model_args("medium"),  # gyors modell: a magyarázat pár másodperc
             "--append-system-prompt", SYSTEM_PROMPT,
         ])
         # Semleges munkamappa: a projekt CLAUDE.md-je ne kerüljön bele a kérdésbe
@@ -614,7 +644,84 @@ class ExplainPanel(QWidget):
         process.closeWriteChannel()
         QTimer.singleShot(TIMEOUT_MS, lambda p=process: self._timeout(p))
 
+    # ------------------------------------------------------------ ✨ AI-feladatok
+
+    def _on_link(self, url) -> None:
+        text = url.toString()
+        if text.startswith("goto:"):
+            target = text[5:]
+            path, sep, line = target.rpartition(":")
+            if not sep or not line.isdigit():
+                path, line = target, "1"
+            # Csak projekten belüli, relatív út (a modell válaszából jön – ne vigyen ki)
+            if path and not path.startswith("/") and ".." not in Path(path).parts:
+                self.goto_requested.emit(path, int(line))
+        elif url.scheme() in ("http", "https"):
+            from PySide6.QtGui import QDesktopServices
+
+            QDesktopServices.openUrl(url)
+
+    def run_ai(self, title: str, prompt: str, kind: str | None, force: bool = False,
+               question: str = "", effort: str = "low") -> None:
+        """Egy ✨ AI-feladat (ui/ai.py) futtatása; az eredmény itt jelenik meg.
+        kind: a megjegyzés fajtája (pl. "error") – None: nem jegyzi meg (pl. ellenőrzés)."""
+        from ui import ai
+
+        self._stop()
+        if self._ai_job is not None:
+            self._ai_job.stop()
+        self.confirm_box.hide()
+        self._request = None
+        self._ai_task = (title, prompt, kind)
+        self.title.setText(title)
+        if kind and not force:
+            saved = ai.cached(kind, prompt)
+            if saved:
+                self.status.setText("Korábbi válasz – nem fogyott token. Friss válaszhoz: Újra.")
+                self.view.setHtml(ai.render(saved))
+                self.again_button.setEnabled(True)
+                return
+        if not ai.confirm(self, title.lstrip("✨ "), question):
+            self.status.setText("Nem kérdeztem Claude-ot – nem fogyott token.")
+            self.view.setHtml("")
+            self.again_button.setEnabled(True)
+            return
+        job = ai.ClaudeJob(self)
+        job.done.connect(lambda answer, j=job: self._ai_done(j, answer))
+        job.failed.connect(lambda message, details, j=job: self._ai_failed(j, message, details))
+        self._ai_job = job
+        self.view.setHtml("")
+        self.again_button.setEnabled(False)
+        if job.start(prompt, effort=effort):
+            self._started = job.started_at
+            self._update_wait()
+            self._tick.start()
+
+    def _ai_done(self, job, answer: str) -> None:
+        from ui import ai
+
+        if job is not self._ai_job or self._ai_task is None:
+            return
+        self._tick.stop()
+        _title, prompt, kind = self._ai_task
+        if kind:
+            ai.remember(kind, prompt, answer)
+        seconds = int(time.time() - job.started_at)
+        self.status.setText(f"Claude válasza ({seconds} mp alatt)."
+                            + (" Megjegyezve – ugyanerre nem kérdez újra." if kind else ""))
+        self.view.setHtml(ai.render(answer))
+        self.again_button.setEnabled(True)
+
+    def _ai_failed(self, job, message: str, details: str) -> None:
+        if job is self._ai_job:
+            self._fail(message, details)
+            self.again_button.setEnabled(True)
+
     def _again(self) -> None:
+        if self._ai_task is not None and self._request is None:
+            title, prompt, kind = self._ai_task
+            self.run_ai(title, prompt, kind, force=True)
+            return
         if confirm_claude():
             self._ask_first()
             self._force_next = True

@@ -112,6 +112,8 @@ class CodeEditor(QPlainTextEdit):
     diagnostics_changed = Signal(list)
     # ⓘ jel a def / class sor végén → részletes magyarázat (ui/explain.py); a sor száma 1-től
     explain_requested = Signal(int)
+    # ✨ Mit jelent? – jobbklikkes menü egy hibás soron (a hiba adataival, ui/ai.py)
+    error_explain_requested = Signal(dict)
 
     def __init__(self, file_path: Path, parent=None):
         super().__init__(parent)
@@ -159,10 +161,10 @@ class CodeEditor(QPlainTextEdit):
             lambda: view_prefs.whitespace_mode() == "selection" and self.viewport().update()
         )
 
-        if self.file_path.suffix == ".py":
-            self.highlighter = PythonHighlighter(self.document())
         if self.file_path.suffix.lower() in (".md", ".markdown"):
             self.highlighter = MarkdownHighlighter(self.document())
+        if self.file_path.suffix == ".py":
+            self.highlighter = PythonHighlighter(self.document())
             self.linter = RuffLinter(self)
             self.linter.results_ready.connect(lambda items: self.set_source_diagnostics("ruff", items))
             self.textChanged.connect(self.linter.schedule)
@@ -690,6 +692,22 @@ class CodeEditor(QPlainTextEdit):
             completion.on_text_typed("")
         elif text:
             completion.hide()
+
+    def contextMenuEvent(self, event):
+        """A szokásos menü; hibás soron kiegészítve: ✨ Mit jelent ez a hiba?"""
+        menu = self.createStandardContextMenu()
+        row = self.cursorForPosition(event.pos()).blockNumber() + 1
+        diags = [d for d in self._sources["python"] + self._sources["ruff"] if d["location"]["row"] == row]
+        if diags:
+            menu.addSeparator()
+            for diag in sorted(diags, key=lambda d: not is_error(d))[:3]:
+                code = diag.get("code")
+                label = f"{code}: {diag['message']}" if code else diag["message"]
+                if len(label) > 60:
+                    label = label[:60] + "…"
+                action = menu.addAction(f"✨ Mit jelent? – {label}")
+                action.triggered.connect(lambda _c=False, d=diag: self.error_explain_requested.emit(d))
+        menu.exec(event.globalPos())
 
     def focusOutEvent(self, event):
         if self.completion is not None:
