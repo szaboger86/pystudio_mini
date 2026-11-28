@@ -88,6 +88,17 @@ QToolButton:hover {
 QToolButton:pressed, QToolButton:checked { background-color: #bbdefb; }
 QToolButton:disabled { color: #adb5bd; }
 QToolButton::menu-indicator { image: none; width: 0px; }
+/* Kétrészes gomb (pl. Visszavonás / Mégis): a nyíl rész is legyen stílusos,
+   különben az újabb Qt (6.12) feketén rajzolja ki */
+QToolButton[popupMode="1"] { padding-right: 14px; }
+QToolButton::menu-button {
+    background: transparent;
+    border: none;
+    border-left: 1px solid transparent;
+    width: 12px;
+}
+QToolButton::menu-button:hover { border-left-color: #bbdefb; }
+QToolButton::menu-arrow { image: url("{{ARROW_DOWN}}"); width: 8px; height: 8px; }
 
 /* -------------------------------------------------------------- Állapotsor */
 
