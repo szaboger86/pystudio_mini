@@ -2027,9 +2027,15 @@ class MiniIDE(QMainWindow):
             return
         self.show_terminal_panel()
         work_dir = self._work_dir_for(editor)
+        python = str(self.current_python())
+        # Fejléc (mi fut, hol) és a végén a kilépési kód – egy grafikus program (pl. PySide)
+        # semmit nem ír a terminálba, így legalább látszik, hogy fut, és mikor fejeződött be
+        header = f"▶ {Path(python).name} {editor.file_path.name}   ({work_dir})"
         command = (
             f"clear; cd {shlex.quote(str(work_dir))} && "
-            f"{shlex.quote(str(self.current_python()))} {shlex.quote(str(editor.file_path))}"
+            f"{{ printf '\\033[90m%s\\033[0m\\n\\n' {shlex.quote(header)}; "
+            f"{shlex.quote(python)} {shlex.quote(str(editor.file_path))}; "
+            "printf '\\n\\033[90m[Kilépési kód: %s]\\033[0m\\n' \"$?\"; }"
         )
         self.terminal.run_command(command)
 
