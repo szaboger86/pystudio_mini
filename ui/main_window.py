@@ -67,6 +67,7 @@ from ui.interpreter import (
     venv_python,
 )
 from ui.invisibles import fix_text
+from ui.legend_dialog import show_legend
 from ui.linter import ruff_command, ruff_fix_and_format
 from ui.preview import PreviewPanel, preview_kind
 from ui.problems import ProblemsPanel
@@ -263,6 +264,11 @@ class MiniIDE(QMainWindow):
 
         self.external_terminal_action = QAction("Külső terminál nyitása a projektben", self)
         self.external_terminal_action.triggered.connect(self.open_terminal)
+
+        self.legend_action = QAction("Jelek és rövidítések…", self)
+        self.legend_action.setShortcut(QKeySequence("F1"))
+        self.legend_action.setToolTip("A programban látható jelek és betűk (M, A, D, ↑, ↓, ✔ …) magyarázata")
+        self.legend_action.triggered.connect(lambda: show_legend(self))
 
         self.about_action = QAction("Névjegy", self)
         self.about_action.triggered.connect(lambda: AboutDialog(self).exec())
@@ -466,6 +472,8 @@ class MiniIDE(QMainWindow):
         run_menu.addAction(self.external_terminal_action)
 
         help_menu = menubar.addMenu("Súgó")
+        help_menu.addAction(self.legend_action)
+        help_menu.addSeparator()
         help_menu.addAction(self.about_action)
 
     # Az eszköztár tartalma adatként: egy későbbi szalagos (ribbon) mód is ebből
@@ -503,6 +511,7 @@ class MiniIDE(QMainWindow):
         "settings_action": ("configure", "settings"),
         "exit_action": ("application-exit", "exit"),
         "about_action": ("help-about", "python"),
+        "legend_action": ("help-contents", "python"),
     }
 
     def _setup_toolbar(self):

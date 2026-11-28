@@ -21,6 +21,7 @@ pystudio_mini/
     ├── color_scheme.py        # to_dark_qss (sötét a világosból), paletták, rendszerikonok
     ├── icons.py               # Saját SVG-ikonok – csak tartalék, ha nincs rendszer-ikontéma
     ├── about_dialog.py        # Névjegy (verzió, csatorna, futtatókörnyezet)
+    ├── legend_dialog.py       # Súgó → Jelek és rövidítések (F1): M/A/D, ↑ ↓, ✔ … magyarázata
     ├── fonts.py               # Szerkesztő/terminál betűtípus (KDE fixed → JetBrains Mono → Hack …)
     ├── styles/
     │   ├── breeze_style.qss   # Stílusok (világos); a sötétet a program állítja elő
