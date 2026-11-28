@@ -17,6 +17,7 @@ from PySide6.QtGui import (
     QCursor,
     QFont,
     QFontMetrics,
+    QKeySequence,
     QPainter,
     QTextCharFormat,
     QTextCursor,
@@ -24,13 +25,18 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QPlainTextEdit, QTextEdit, QToolTip, QWidget
 
-from ui import explain, hover, view_prefs
+from ui import explain, fonts, hover, view_prefs
 from ui.checks import python_check
+from ui.completion import CompletionPopup
+from ui.find_bar import FindBar
 from ui.fonts import editor_font
 from ui.highlighter import PythonHighlighter
+from ui.indent import indent_width
 from ui.invisibles import SUSPICIOUS_RE, suspicious
 from ui.linter import RuffLinter, is_error
+from ui.minimap import Minimap
 from ui.theme import color, theme_signals
+from ui.undo_history import UndoHistory
 
 # def / class sor: a név kiolvasása a jelhez (ui/explain.py)
 DEF_NAME = re.compile(r"\s*(?:async\s+)?(?:def|class)\s+(\w+)")
@@ -48,6 +54,41 @@ def hover_service() -> hover.HoverService:
 
 # Teljesítmény: ennél több aláhúzást nem rajzolunk (a Problémák panel mindet listázza)
 MAX_UNDERLINES = 500
+
+# Automatikus párok: nyitó → záró. A zárójelpár kiemelése csak a zárójelekre vonatkozik.
+AUTO_PAIRS = {"(": ")", "[": "]", "{": "}", '"': '"', "'": "'"}
+BRACKETS = {"(": ")", "[": "]", "{": "}"}
+CLOSING = {v: k for k, v in BRACKETS.items()}
+# Ilyen hosszú fájlnál már nem keresünk zárójelpárt minden kurzormozgáskor
+MAX_BRACKET_SCAN = 400_000
+
+
+def _is_word(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
+def find_matching_bracket(text: str, pos: int) -> int | None:
+    """A text[pos] zárójel párjának indexe (None, ha nincs párja vagy nem zárójel)."""
+    ch = text[pos] if 0 <= pos < len(text) else ""
+    if ch in BRACKETS:
+        opening, closing, step = ch, BRACKETS[ch], 1
+    elif ch in CLOSING:
+        opening, closing, step = ch, CLOSING[ch], -1
+    else:
+        return None
+    depth = 0
+    i = pos
+    limit = len(text)
+    while 0 <= i < limit:
+        c = text[i]
+        if c == opening:
+            depth += 1
+        elif c == closing:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += step
+    return None
 
 
 class LineNumberArea(QWidget):
@@ -87,8 +128,22 @@ class CodeEditor(QPlainTextEdit):
         # A legutóbb kirajzolt jelek: (téglalap, sor száma 1-től, "readme" | "claude")
         self._info_marks: list[tuple[QRectF, int, str]] = []
         self.viewport().setMouseTracking(True)  # az ⓘ fölött kéz alakú egérmutató
+        # Az ExtraSelection-ök forrásonként (aláhúzások, keresési találatok, zárójelpár);
+        # a Qt csak egy listát ismer, ezért együtt állítjuk be őket
+        self._diag_selections: list = []
+        self._find_selections: list = []
+        self._bracket_selections: list = []
+        self.indent = indent_width(file_path)
+        self.completion: CompletionPopup | None = None
 
         self._apply_font()
+        self.cursorPositionChanged.connect(self._highlight_bracket_pair)
+        fonts.zoom_signals.changed.connect(self._on_zoom_changed)
+        self.find_bar = FindBar(self)
+        # Visszavonási lépések leírással (Ctrl+Z tooltip, eszköztár Visszavonás ▾)
+        self.undo_history = UndoHistory(self)
+        self.minimap = Minimap(self)
+        self.set_minimap_visible(view_prefs.enabled(view_prefs.MINIMAP))
 
         # A háttér- és betűszín a style.qss-ből jön (CodeEditor szelektor)
 
@@ -121,6 +176,9 @@ class CodeEditor(QPlainTextEdit):
             self.hover_context = lambda: (None, None)
             self._hover_pending: tuple[int, QPoint] | None = None
             hover_service().ready.connect(self._on_hover_ready)
+            if hover.available():
+                # Kódkiegészítés (ui/completion.py) – ugyanazon a jedi háttérszálon
+                self.completion = CompletionPopup(self, hover_service(), lambda: self.hover_context())
 
     def _run_python_check(self):
         self.set_source_diagnostics("python", python_check(self.toPlainText(), str(self.file_path)))
@@ -176,13 +234,73 @@ class CodeEditor(QPlainTextEdit):
         return block.position() + min(location["column"] - 1, block.length() - 1)
 
     def _apply_font(self):
-        """Betűtípus a Beállításokból (ui/fonts.py); a tabulátor 4 szóköz széles."""
+        """Betűtípus a Beállításokból (ui/fonts.py, a nagyítással együtt); a tabulátor
+        (ha a fájlban mégis van) a fájltípus behúzásával egyező széles (ui/indent.py)."""
+        self.indent = indent_width(self.file_path)
         self.setFont(editor_font())
-        self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * 4)
+        self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * self.indent)
+
+    def _on_zoom_changed(self, _size: int):
+        self._apply_font()
+        self.update_line_number_area_width(0)
+        self.line_number_area.update()
+        self.viewport().update()
+
+    def wheelEvent(self, event):
+        # Ctrl+görgő: nagyítás / kicsinyítés (minden szerkesztőre, ui/fonts.py)
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            delta = event.angleDelta().y()
+            if delta:
+                fonts.change_editor_zoom(1 if delta > 0 else -1)
+            event.accept()
+            return
+        super().wheelEvent(event)
+
+    # ------------------------------------------------------- kijelölések
+
+    def _refresh_extra_selections(self):
+        self.setExtraSelections(self._diag_selections + self._find_selections + self._bracket_selections)
+
+    def set_find_selections(self, selections: list):
+        """A Ctrl+F kereső találatainak kiemelése (ui/find_bar.py)."""
+        self._find_selections = selections
+        self._refresh_extra_selections()
+
+    def _highlight_bracket_pair(self):
+        """A kurzor előtt / után álló zárójel és a párja kiemelve (pár nélkül pirosan)."""
+        self._bracket_selections = []
+        doc = self.document()
+        pos = self.textCursor().position()
+        if doc.characterCount() <= MAX_BRACKET_SCAN and not self.textCursor().hasSelection():
+            candidates = [p for p in (pos, pos - 1) if doc.characterAt(p) in BRACKETS or doc.characterAt(p) in CLOSING]
+            if candidates:
+                at = candidates[0]
+                match = find_matching_bracket(self.toPlainText(), at)
+                fmt = QTextCharFormat()
+                if match is None:
+                    fmt.setForeground(color("diag-error"))
+                    fmt.setFontWeight(QFont.Weight.Bold)
+                    spots = (at,)
+                else:
+                    highlight = QColor(color("menu-header"))
+                    highlight.setAlpha(70)
+                    fmt.setBackground(highlight)
+                    fmt.setFontWeight(QFont.Weight.Bold)
+                    spots = (at, match)
+                for spot in spots:
+                    cursor = QTextCursor(doc)
+                    cursor.setPosition(spot)
+                    cursor.setPosition(spot + 1, QTextCursor.MoveMode.KeepAnchor)
+                    selection = QTextEdit.ExtraSelection()
+                    selection.cursor = cursor
+                    selection.format = fmt
+                    self._bracket_selections.append(selection)
+        self._refresh_extra_selections()
 
     def _on_theme_changed(self):
         # A betűtípus és a méret is változhatott
         self._apply_font()
+        self.minimap.schedule()
         self.update_line_number_area_width(0)
         # Az aláhúzások színe a palettából jön: újraépítjük őket
         items, self._last_diagnostics = self._last_diagnostics, None
@@ -250,7 +368,8 @@ class CodeEditor(QPlainTextEdit):
                 selection.format = fmt
                 selections.insert(0, selection)
 
-        self.setExtraSelections(selections)
+        self._diag_selections = selections
+        self._refresh_extra_selections()
         self.viewport().update()
         self.diagnostics_changed.emit(items)
 
@@ -260,6 +379,29 @@ class CodeEditor(QPlainTextEdit):
         self._paint_info_marks(event.rect())
         if self._lens:
             self._paint_error_lens(event.rect())
+        self._paint_completion_ghost()
+
+    def _paint_completion_ghost(self):
+        """Kódkiegészítés gyorstipp: a Tab-bal beírható folytatás szürkén a kurzor után."""
+        if self.completion is None:
+            return
+        ghost = self.completion.ghost_text()
+        if not ghost:
+            return
+        rect = self.cursorRect()
+        painter = QPainter(self.viewport())
+        painter.setFont(self.font())
+        ink = QColor(color("gutter-foreground"))
+        painter.setPen(ink)
+        painter.drawText(rect.left() + 1, rect.top() + self.fontMetrics().ascent(), ghost)
+        hint_x = rect.left() + 1 + self.fontMetrics().horizontalAdvance(ghost) + 8
+        small = QFont(self.font())
+        small.setPointSizeF(max(6.0, self.font().pointSizeF() * 0.8))
+        painter.setFont(small)
+        ink.setAlpha(150)
+        painter.setPen(ink)
+        painter.drawText(hint_x, rect.top() + self.fontMetrics().ascent(), "Tab")
+        painter.end()
 
     def _paint_info_marks(self, area):
         """ⓘ a def / class sorok végén – kattintásra Claude elmagyarázza (ui/explain.py)."""
@@ -395,9 +537,15 @@ class CodeEditor(QPlainTextEdit):
         offset = self.contentOffset()
         right = self.viewport().width() - 8
 
+        # Amíg a kódkiegészítés gyorstippje látszik, a kurzor sorában ne legyen üzenet
+        ghost_line = (
+            self.textCursor().blockNumber()
+            if self.completion is not None and self.completion.ghost_text()
+            else -1
+        )
         for line_cursor, message, error in self._lens:
             block = line_cursor.block()
-            if not block.isValid() or not block.isVisible():
+            if not block.isValid() or not block.isVisible() or block.blockNumber() == ghost_line:
                 continue
             geometry = self.blockBoundingGeometry(block).translated(offset)
             if geometry.bottom() < area.top() or geometry.top() > area.bottom():
@@ -469,7 +617,18 @@ class CodeEditor(QPlainTextEdit):
         return 14 + self.fontMetrics().horizontalAdvance("9") * digits
 
     def update_line_number_area_width(self, _):
-        self.setViewportMargins(self.line_number_area_width(), 0, 0, 0)
+        right = self.minimap.width() if getattr(self, "minimap", None) and self.minimap.isVisibleTo(self) else 0
+        self.setViewportMargins(self.line_number_area_width(), 0, right, 0)
+
+    def set_minimap_visible(self, on: bool):
+        """Nézet → Minimap: a kódtérkép a jobb szélen (ui/minimap.py)."""
+        self.minimap.setVisible(on)
+        self.update_line_number_area_width(0)
+        self._place_minimap()
+
+    def _place_minimap(self):
+        viewport = self.viewport().geometry()
+        self.minimap.setGeometry(viewport.right() + 1, viewport.top(), self.minimap.width(), viewport.height())
 
     def update_line_number_area(self, rect, dy):
         if dy:
@@ -479,8 +638,15 @@ class CodeEditor(QPlainTextEdit):
         if rect.contains(self.viewport().rect()):
             self.update_line_number_area_width(0)
 
+    def show_find(self, replace: bool = False):
+        """Ctrl+F / Ctrl+H: kereső (és csere) sáv a jobb felső sarokban (ui/find_bar.py)."""
+        self.find_bar.open(replace)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if self.find_bar.isVisible():
+            self.find_bar.reposition()
+        self._place_minimap()
         cr = self.contentsRect()
         self.line_number_area.setGeometry(
             QRect(cr.left(), cr.top(), self.line_number_area_width(), cr.height())
@@ -509,20 +675,247 @@ class CodeEditor(QPlainTextEdit):
             block_number += 1
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Tab:
-            self.insertPlainText("    ")
+        completion = self.completion if view_prefs.enabled(view_prefs.COMPLETION) else None
+        if completion is not None and completion.handle_key(event):
+            return
+        self._handle_key(event)
+        if completion is None:
+            return
+        text = event.text()
+        if text and (text.isalnum() or text in "_."):
+            completion.on_text_typed(text)
+        elif event.key() == Qt.Key.Key_Backspace and completion.isVisible():
+            completion.on_text_typed("")
+        elif text:
+            completion.hide()
+
+    def focusOutEvent(self, event):
+        if self.completion is not None:
+            self.completion.hide()
+        super().focusOutEvent(event)
+
+    def undo_with_hint(self, steps: int = 1):
+        """Visszavonás, utána tooltip a kurzornál: mi lett visszavonva, mi jön legközelebb."""
+        done_label = self.undo_history.undo_label(steps - 1)
+        made = self.undo_history.undo(steps)
+        if not made:
+            self._show_hint("Nincs visszavonható lépés")
+            return
+        head = f"↶ Visszavonva: {done_label}" if made == 1 else f"↶ {made} lépés visszavonva (utolsó: {done_label})"
+        following = self.undo_history.undo_label()
+        lines = [head, f"Következő (Ctrl+Z): {following}" if following else "Nincs több visszavonható lépés",
+                 "Újra: Ctrl+Y"]
+        self._show_hint("\n".join(lines))
+
+    def redo_with_hint(self, steps: int = 1):
+        done_label = self.undo_history.redo_label(steps - 1)
+        made = self.undo_history.redo(steps)
+        if not made:
+            self._show_hint("Nincs újra elvégezhető lépés")
+            return
+        head = f"↷ Újra: {done_label}" if made == 1 else f"↷ {made} lépés újra (utolsó: {done_label})"
+        following = self.undo_history.redo_label()
+        lines = [head, f"Következő (Ctrl+Y): {following}" if following else "Nincs több újra elvégezhető lépés"]
+        self._show_hint("\n".join(lines))
+
+    def _show_hint(self, text: str):
+        rect = self.cursorRect()
+        QToolTip.showText(self.viewport().mapToGlobal(rect.bottomLeft() + QPoint(0, 6)), text, self.viewport())
+
+    def _handle_key(self, event):
+        if event.matches(QKeySequence.StandardKey.Undo):
+            self.undo_with_hint()
+            return
+        if event.matches(QKeySequence.StandardKey.Redo) or (
+            event.key() == Qt.Key.Key_Y and event.modifiers() == Qt.KeyboardModifier.ControlModifier
+        ):
+            self.redo_with_hint()
+            return
+        key = event.key()
+        mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        plain = mods in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier)
+
+        if key == Qt.Key.Key_Escape and self.find_bar.isVisible():
+            self.find_bar.close_bar()
+            return
+        if key == Qt.Key.Key_F3 and self.find_bar.find_edit.text():
+            if not self.find_bar.isVisible():
+                self.find_bar.open()
+            shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+            (self.find_bar.find_previous if shift else self.find_bar.find_next)()
+            return
+        if key == Qt.Key.Key_Tab and mods == Qt.KeyboardModifier.NoModifier:
+            self._indent_or_insert()
+            return
+        if key == Qt.Key.Key_Backtab:
+            self._shift_lines(-1)
+            return
+        if key == Qt.Key.Key_Backspace and mods == Qt.KeyboardModifier.NoModifier and self._smart_backspace():
             return
 
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             cursor = self.textCursor()
             current_line = cursor.block().text()
             indent = len(current_line) - len(current_line.lstrip(" "))
-            extra = 4 if current_line.rstrip().endswith(":") else 0
+            before = current_line[: cursor.positionInBlock()].rstrip()
+            extra = self.indent if (before.endswith(":") and self.file_path.suffix == ".py") else 0
+            # Zárójelpár között (pl. "{|}") a záró a következő sorba kerül, köztük behúzott sor
+            between = (
+                not cursor.hasSelection()
+                and self.document().characterAt(cursor.position() - 1) in BRACKETS
+                and self.document().characterAt(cursor.position())
+                == BRACKETS.get(self.document().characterAt(cursor.position() - 1))
+            )
+            cursor.beginEditBlock()
             super().keyPressEvent(event)
-            self.insertPlainText(" " * (indent + extra))
+            if between:
+                self.insertPlainText(" " * (indent + self.indent))
+                keep = self.textCursor().position()
+                self.insertPlainText("\n" + " " * indent)
+                cursor_after = self.textCursor()
+                cursor_after.setPosition(keep)
+                self.setTextCursor(cursor_after)
+            else:
+                self.insertPlainText(" " * (indent + extra))
+            cursor.endEditBlock()
+            return
+
+        text = event.text()
+        if plain and len(text) == 1 and self._auto_pair(text):
             return
 
         super().keyPressEvent(event)
+
+    # ------------------------------------------------------- behúzás
+
+    def _selected_blocks(self) -> tuple[int, int]:
+        cursor = self.textCursor()
+        doc = self.document()
+        start = doc.findBlock(cursor.selectionStart()).blockNumber()
+        end_block = doc.findBlock(cursor.selectionEnd())
+        end = end_block.blockNumber()
+        # Ha a kijelölés a következő sor elején ér véget, azt a sort nem toljuk el
+        if cursor.hasSelection() and end > start and cursor.selectionEnd() == end_block.position():
+            end -= 1
+        return start, end
+
+    def _indent_or_insert(self):
+        """Tab: több soros kijelölésnél a sorokat tolja beljebb; különben a következő
+        tabulátorhelyig szóközöket szúr be (a kijelölt szöveget nem törli)."""
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            start, end = self._selected_blocks()
+            if end > start or cursor.selectedText() == cursor.block().text():
+                self._shift_lines(1)
+                return
+        column = cursor.positionInBlock()
+        self.insertPlainText(" " * (self.indent - column % self.indent))
+
+    def _shift_lines(self, direction: int):
+        """A kijelölt (vagy a kurzor alatti) sorok be- / kihúzása egy behúzásnyival,
+        egyetlen visszavonható lépésben; utána a teljes sorok maradnak kijelölve."""
+        doc = self.document()
+        start, end = self._selected_blocks()
+        had_selection = self.textCursor().hasSelection()
+        old_column = self.textCursor().positionInBlock()
+        cursor = QTextCursor(doc)
+        cursor.beginEditBlock()
+        shift = 0
+        for number in range(start, end + 1):
+            block = doc.findBlockByNumber(number)
+            text = block.text()
+            line = QTextCursor(block)
+            if direction > 0:
+                if text.strip() or start == end:
+                    line.insertText(" " * self.indent)
+                    shift = self.indent
+            else:
+                spaces = len(text) - len(text.lstrip(" "))
+                remove = min(spaces, self.indent)
+                if remove:
+                    line.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, remove)
+                    line.removeSelectedText()
+                shift = -remove
+        cursor.endEditBlock()
+        first, last = doc.findBlockByNumber(start), doc.findBlockByNumber(end)
+        result = QTextCursor(doc)
+        if had_selection or start != end:
+            result.setPosition(first.position())
+            result.setPosition(last.position() + last.length() - 1, QTextCursor.MoveMode.KeepAnchor)
+        else:
+            result.setPosition(first.position() + max(0, min(len(first.text()), old_column + shift)))
+        self.setTextCursor(result)
+
+    def _smart_backspace(self) -> bool:
+        """Backspace: üres zárójel- / idézőjelpár között mindkettőt törli; a sor eleji
+        behúzásban az előző tabulátorhelyig töröl. True, ha kezelte."""
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            return False
+        doc = self.document()
+        pos = cursor.position()
+        before, after = doc.characterAt(pos - 1), doc.characterAt(pos)
+        if before in AUTO_PAIRS and AUTO_PAIRS[before] == after:
+            cursor.beginEditBlock()
+            cursor.movePosition(QTextCursor.MoveOperation.Left)
+            cursor.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, 2)
+            cursor.removeSelectedText()
+            cursor.endEditBlock()
+            self.setTextCursor(cursor)
+            return True
+        column = cursor.positionInBlock()
+        line_start = cursor.block().text()[:column]
+        if column and not line_start.strip(" "):
+            remove = column % self.indent or self.indent
+            cursor.movePosition(QTextCursor.MoveOperation.Left, QTextCursor.MoveMode.KeepAnchor, remove)
+            cursor.removeSelectedText()
+            self.setTextCursor(cursor)
+            return True
+        return False
+
+    def _auto_pair(self, ch: str) -> bool:
+        """Automatikus zárójel / idézőjel. True, ha a gépelést kezelte."""
+        cursor = self.textCursor()
+        doc = self.document()
+        pos = cursor.position()
+        after = doc.characterAt(pos)
+        before = doc.characterAt(pos - 1)
+
+        # Kijelölt szöveg + nyitójel: a kijelölés köré kerül a pár
+        if cursor.hasSelection() and ch in AUTO_PAIRS:
+            start, end = cursor.selectionStart(), cursor.selectionEnd()
+            selected = cursor.selectedText()
+            cursor.beginEditBlock()
+            cursor.insertText(ch + selected + AUTO_PAIRS[ch])
+            cursor.endEditBlock()
+            cursor.setPosition(start + 1)
+            cursor.setPosition(end + 1, QTextCursor.MoveMode.KeepAnchor)
+            self.setTextCursor(cursor)
+            return True
+        if cursor.hasSelection():
+            return False
+
+        # Záró jel, ami már ott áll a kurzor után: csak átlépjük
+        if (ch in CLOSING or ch in ('"', "'")) and after == ch:
+            cursor.movePosition(QTextCursor.MoveOperation.Right)
+            self.setTextCursor(cursor)
+            return True
+        if ch not in AUTO_PAIRS:
+            return False
+        # Szó előtt nem zárunk (pl. "(" egy meglévő név elé)
+        if _is_word(after):
+            return False
+        # Idézőjel: csak zárójelen / listán belül párosítunk (pl. raise ValueError("|")),
+        # sor végén (docstring """…""", x = "…) egyet ír be – így a három idézőjel is
+        # gond nélkül begépelhető; szó után (angol don't) és idézőjel után sem párosít
+        if ch in ('"', "'") and (_is_word(before) or before in ('"', "'") or after not in (")", "]", "}", ",")):
+            return False
+        cursor.beginEditBlock()
+        cursor.insertText(ch + AUTO_PAIRS[ch])
+        cursor.endEditBlock()
+        cursor.movePosition(QTextCursor.MoveOperation.Left)
+        self.setTextCursor(cursor)
+        return True
 
     def _request_hover(self, event) -> bool:
         """Rámutatás egy névre: a jedi háttérben megkeresi a definícióját (ui/hover.py)."""

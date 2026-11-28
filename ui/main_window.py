@@ -18,6 +18,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QHBoxLayout,
     QInputDialog,
     QLabel,
     QMainWindow,
@@ -34,7 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_NAME
-from ui import explain, git_ops, local_history, session, view_prefs
+from ui import explain, fonts, git_ops, local_history, session, view_prefs
 from ui.about_dialog import AboutDialog
 from ui.branch_compare import BranchCompareDialog
 from ui.branch_grid import BranchGrid
@@ -72,6 +73,7 @@ from ui.linter import ruff_command, ruff_fix_and_format
 from ui.preview import PreviewPanel, preview_kind
 from ui.problems import ProblemsPanel
 from ui.project_tree import ProjectTreeWidget
+from ui.search_panel import SearchPanel
 from ui.settings import (
     TOOLBAR_STYLES,
     SettingsDialog,
@@ -155,6 +157,24 @@ class MiniIDE(QMainWindow):
         self.history_action.setShortcut(QKeySequence("Ctrl+Alt+H"))
         self.history_action.setToolTip("Az aktuális fájl korábbi, mentett változatai (a gittől függetlenül)")
         self.history_action.triggered.connect(lambda: self.show_local_history())
+        # Visszavonás ▾ / Mégis ▾ – mint a Writerben: a nyílra kattintva a lépések listája,
+        # abból választva egyszerre több lépés vonható vissza (ui/undo_history.py).
+        # Gyorsbillentyűt nem kapnak: a Ctrl+Z / Ctrl+Y-t a szerkesztő maga kezeli.
+        self.undo_action = QAction("Visszavonás", self)
+        self.undo_action.setToolTip("Visszavonás (Ctrl+Z) – a nyílnál a lépések listája")
+        self.undo_action.triggered.connect(lambda: self._with_editor(lambda ed: ed.undo_with_hint()))
+        self.undo_menu = QMenu(self)
+        self.undo_menu.setToolTipsVisible(True)
+        self.undo_menu.aboutToShow.connect(lambda: self._fill_history_menu(self.undo_menu, undo=True))
+        self.undo_action.setMenu(self.undo_menu)
+        self.redo_action = QAction("Mégis", self)
+        self.redo_action.setToolTip("Mégis / újra (Ctrl+Y) – a nyílnál a lépések listája")
+        self.redo_action.triggered.connect(lambda: self._with_editor(lambda ed: ed.redo_with_hint()))
+        self.redo_menu = QMenu(self)
+        self.redo_menu.setToolTipsVisible(True)
+        self.redo_menu.aboutToShow.connect(lambda: self._fill_history_menu(self.redo_menu, undo=False))
+        self.redo_action.setMenu(self.redo_menu)
+
         self.save_as_action = QAction("Mentés másként…", self)
         self.save_as_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
         self.save_as_action.triggered.connect(self.save_as)
@@ -221,6 +241,35 @@ class MiniIDE(QMainWindow):
         if not hover_available():
             self.view_hover_action.setEnabled(False)
             self.view_hover_action.setText("Súgó rámutatáskor – telepítsd: sudo apt install python3-jedi")
+        self.view_minimap_action = view_toggle("Minimap (kódtérkép)", self._set_minimap_visible)
+        self.view_completion_action = view_toggle(
+            "Kódkiegészítés gépelés közben", lambda on: view_prefs.set_enabled(view_prefs.COMPLETION, on)
+        )
+        if not hover_available():
+            self.view_completion_action.setEnabled(False)
+
+        # Keresés / csere a fájlban (a szerkesztő jobb felső sarkában, ui/find_bar.py)
+        self.find_action = QAction("Keresés a fájlban…", self)
+        self.find_action.setShortcut(QKeySequence("Ctrl+F"))
+        self.find_action.triggered.connect(lambda: self._with_editor(lambda ed: ed.show_find()))
+        self.search_project_action = QAction("Keresés a projektben…", self)
+        self.search_project_action.setShortcut(QKeySequence("Ctrl+Shift+F"))
+        self.search_project_action.triggered.connect(self.show_project_search)
+        self.replace_action = QAction("Csere a fájlban…", self)
+        self.replace_action.setShortcut(QKeySequence("Ctrl+H"))
+        self.replace_action.triggered.connect(lambda: self._with_editor(lambda ed: ed.show_find(True)))
+
+        # Nagyítás (minden szerkesztőre; Ctrl+görgő is)
+        self.zoom_in_action = QAction("Nagyítás", self)
+        self.zoom_in_action.setShortcuts([QKeySequence("Ctrl++"), QKeySequence("Ctrl+=")])
+        self.zoom_in_action.triggered.connect(lambda: self._zoom(1))
+        self.zoom_out_action = QAction("Kicsinyítés", self)
+        self.zoom_out_action.setShortcut(QKeySequence("Ctrl+-"))
+        self.zoom_out_action.triggered.connect(lambda: self._zoom(-1))
+        self.zoom_reset_action = QAction("Eredeti méret (100%)", self)
+        self.zoom_reset_action.setShortcut(QKeySequence("Ctrl+0"))
+        self.zoom_reset_action.triggered.connect(lambda: self._zoom(0))
+
         self.preview_action = view_toggle(
             "Előnézet (Markdown, HTML)", self._set_preview_visible, "Ctrl+Shift+V"
         )
@@ -294,6 +343,13 @@ class MiniIDE(QMainWindow):
         self.git_panel.flash = self._flash
         self.git_panel.resolve_conflicts = self.resolve_conflicts
         self.project_tree.add_view(self.git_panel, "Git")
+        # Oldalsáv harmadik nézete: keresés és csere a projektben (ui/search_panel.py)
+        self.search_panel = SearchPanel()
+        self.search_panel.open_at = self._open_at_match
+        self.search_panel.open_texts = self._open_editor_texts
+        self.search_panel.replace_in_editor = self._replace_in_open_editor
+        self.search_panel.flash = self._flash
+        self.project_tree.add_view(self.search_panel, "Keresés és csere (Ctrl+Shift+F)")
         # F2 / Delete a fában (csak ott, a szerkesztőben a Delete törlés marad)
         for shortcut, slot in (("F2", self.rename_path), ("Del", self.delete_path)):
             action = QAction(self.project_tree.tree)
@@ -431,6 +487,10 @@ class MiniIDE(QMainWindow):
         file_menu.addAction(self.exit_action)
 
         code_menu = menubar.addMenu("Kód")
+        code_menu.addAction(self.find_action)
+        code_menu.addAction(self.replace_action)
+        code_menu.addAction(self.search_project_action)
+        code_menu.addSeparator()
         code_menu.addAction(self.format_action)
         code_menu.addAction(self.fix_invisibles_action)
 
@@ -439,6 +499,11 @@ class MiniIDE(QMainWindow):
         view_menu.addAction(self.view_panel_action)
         view_menu.addAction(self.view_statusbar_action)
         view_menu.addAction(self.preview_action)
+        view_menu.addAction(self.view_minimap_action)
+        zoom_menu = view_menu.addMenu("Nagyítás")
+        zoom_menu.addAction(self.zoom_in_action)
+        zoom_menu.addAction(self.zoom_out_action)
+        zoom_menu.addAction(self.zoom_reset_action)
         view_menu.addSeparator()
         toolbar_menu = view_menu.addMenu("Eszköztár")
         toolbar_menu.addAction(self.toolbar_standard_action)
@@ -450,6 +515,7 @@ class MiniIDE(QMainWindow):
         view_menu.addAction(self.view_ruff_action)
         view_menu.addAction(self.view_lens_action)
         view_menu.addAction(self.view_hover_action)
+        view_menu.addAction(self.view_completion_action)
         invisible_menu = view_menu.addMenu("Láthatatlan karakterek")
         invisible_menu.setToolTipsVisible(True)
         for action in self.whitespace_actions.values():
@@ -484,6 +550,9 @@ class MiniIDE(QMainWindow):
         "open_file_action",
         "save_action",
         "|",
+        "undo_action",
+        "redo_action",
+        "|",
         "run_action",
         "stop_action",
         "|",
@@ -501,6 +570,8 @@ class MiniIDE(QMainWindow):
         "open_folder_action": ("folder-open", "folder-open"),
         "open_file_action": ("document-open", "document-open"),
         "save_action": ("document-save", "document-save"),
+        "undo_action": ("edit-undo", "undo"),
+        "redo_action": ("edit-redo", "redo"),
         "format_action": ("format-text-code", "format"),
         "run_action": ("media-playback-start", "run"),
         "package_action": ("package-x-generic", "document-save"),
@@ -527,6 +598,11 @@ class MiniIDE(QMainWindow):
                 # Súgó a gyorsbillentyűvel (csak-ikon módban ebből tudható, mi mit csinál)
                 shortcut = action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
                 action.setToolTip(f"{action.text()} ({shortcut})" if shortcut else action.text())
+        # Visszavonás / Mégis: a gomb maga egy lépés, a nyíl a lista (mint a Writerben)
+        for action in (self.undo_action, self.redo_action):
+            button = self.toolbar.widgetForAction(action)
+            if isinstance(button, QToolButton):
+                button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         self.apply_toolbar_style()
         self._apply_icons()
         theme_signals.changed.connect(self._apply_icons)
@@ -551,6 +627,8 @@ class MiniIDE(QMainWindow):
             (self.view_lens_action, view_prefs.ERROR_LENS, None),
             (self.view_hover_action, view_prefs.HOVER, None),
             (self.preview_action, view_prefs.PREVIEW, self.preview.setVisible),
+            (self.view_minimap_action, view_prefs.MINIMAP, None),
+            (self.view_completion_action, view_prefs.COMPLETION, None),
         ):
             on = view_prefs.enabled(key)
             action.blockSignals(True)
@@ -638,6 +716,107 @@ class MiniIDE(QMainWindow):
             window.view_hover_action.blockSignals(False)
 
     @staticmethod
+    def _set_minimap_visible(on: bool):
+        view_prefs.set_enabled(view_prefs.MINIMAP, on)
+        for window in _windows:
+            window.view_minimap_action.blockSignals(True)
+            window.view_minimap_action.setChecked(on)
+            window.view_minimap_action.blockSignals(False)
+            for i in range(window.tabs.count()):
+                editor = window.tabs.widget(i)
+                if isinstance(editor, CodeEditor):
+                    editor.set_minimap_visible(on)
+
+    MAX_HISTORY_ITEMS = 40
+
+    def _fill_history_menu(self, menu: QMenu, undo: bool):
+        """Visszavonás ▾ / Mégis ▾ lista: a k. elemet választva k lépés történik egyszerre."""
+        menu.clear()
+        editor = self.tabs.currentWidget()
+        if not isinstance(editor, CodeEditor):
+            menu.addAction("Nincs megnyitott fájl").setEnabled(False)
+            return
+        history = editor.undo_history
+        labels = history.undo_labels() if undo else history.redo_labels()
+        self._menu_header(menu, "Visszavonandó műveletek" if undo else "Újra elvégezhető műveletek")
+        if not labels:
+            menu.addAction("    nincs").setEnabled(False)
+            return
+        for count, label in enumerate(labels[: self.MAX_HISTORY_ITEMS], start=1):
+            action = menu.addAction(f"    {label}")
+            action.setToolTip(
+                f"{count} lépés {'visszavonása' if undo else 'újra elvégzése'} – idáig bezárólag"
+            )
+            if undo:
+                action.triggered.connect(lambda _c=False, ed=editor, n=count: ed.undo_with_hint(n))
+            else:
+                action.triggered.connect(lambda _c=False, ed=editor, n=count: ed.redo_with_hint(n))
+        if len(labels) > self.MAX_HISTORY_ITEMS:
+            menu.addAction(f"    … és még {len(labels) - self.MAX_HISTORY_ITEMS} lépés").setEnabled(False)
+
+    def show_project_search(self):
+        """Ctrl+Shift+F: oldalsáv → Keresés; a kijelölt szöveg (ha egy soros) lesz a keresett."""
+        if not self.view_tree_action.isChecked():
+            self.view_tree_action.setChecked(True)
+        self.project_tree.show_view(2)
+        editor = self.tabs.currentWidget()
+        selected = editor.textCursor().selectedText() if isinstance(editor, CodeEditor) else ""
+        self.search_panel.focus_query(selected if "\u2029" not in selected else "")
+
+    def _open_at_match(self, path: Path, line: int, column: int, length: int):
+        """Keresési találat: a fájl megnyitása, a találat kijelölve, középre görgetve."""
+        self.open_file(path)
+        editor = self.tabs.currentWidget()
+        if not isinstance(editor, CodeEditor) or editor.file_path != path.resolve():
+            return
+        block = editor.document().findBlockByNumber(line - 1)
+        if not block.isValid():
+            return
+        cursor = editor.textCursor()
+        cursor.setPosition(block.position() + min(column, block.length() - 1))
+        cursor.setPosition(
+            block.position() + min(column + length, block.length() - 1), QTextCursor.MoveMode.KeepAnchor
+        )
+        editor.setTextCursor(cursor)
+        editor.centerCursor()
+        editor.setFocus()
+
+    def _open_editor_texts(self) -> dict[Path, str]:
+        return {
+            self.tabs.widget(i).file_path.resolve(): self.tabs.widget(i).toPlainText()
+            for i in range(self.tabs.count())
+            if isinstance(self.tabs.widget(i), CodeEditor)
+        }
+
+    def _replace_in_open_editor(self, path: Path, text: str) -> bool:
+        idx = self._tab_index_of(path)
+        editor = self.tabs.widget(idx) if idx != -1 else None
+        if not isinstance(editor, CodeEditor):
+            return False
+        editor.replace_text(text)  # egy visszavonható lépés; a fül *-gal jelzi a mentetlent
+        return True
+
+    def _with_editor(self, action):
+        editor = self.tabs.currentWidget()
+        if isinstance(editor, CodeEditor):
+            action(editor)
+        else:
+            self._flash("Nincs megnyitott fájl")
+
+    def _zoom(self, step: int):
+        size = fonts.change_editor_zoom(step)
+        percent = fonts.zoom_percent()
+        note = " – eredeti méret" if percent == 100 else ""
+        self._flash(f"Nagyítás: {percent}% ({size} pt){note}", 2500)
+
+    def _update_zoom_label(self):
+        percent = fonts.zoom_percent()
+        self.zoom_button.setText(f"{percent}%")
+        font = self.zoom_button.font()
+        font.setBold(percent != 100)  # eltérő nagyításnál feltűnőbb
+        self.zoom_button.setFont(font)
+
+    @staticmethod
     def _set_error_lens_enabled(on: bool):
         view_prefs.set_enabled(view_prefs.ERROR_LENS, on)
         for window in _windows:
@@ -679,6 +858,9 @@ class MiniIDE(QMainWindow):
         self.project_tree.set_view_icon(
             1, themed_icon("vcs-branch", dark, lambda: own_icon("branch"))
         )
+        self.project_tree.set_view_icon(
+            2, themed_icon("edit-find", dark, lambda: own_icon("document-open"))
+        )
         if hasattr(self, "venv_button"):
             self._refresh_interpreter_status()  # a venv-ikon is a színmódhoz igazodjon
 
@@ -718,7 +900,29 @@ class MiniIDE(QMainWindow):
         self.venv_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.venv_button.setMenu(self.venv_menu)
 
+        # Nagyítás: [−] [100%] [+] – a százalékra kattintva vissza az eredeti méretre
+        zoom_box = QWidget()
+        zoom_layout = QHBoxLayout(zoom_box)
+        zoom_layout.setContentsMargins(0, 0, 0, 0)
+        zoom_layout.setSpacing(0)
+        for text, tip, step in (
+            ("−", "Kicsinyítés (Ctrl+-, Ctrl+görgő le)", -1),
+            ("", "Szerkesztő nagyítása – kattintás: eredeti méret, 100% (Ctrl+0)", 0),
+            ("+", "Nagyítás (Ctrl++, Ctrl+görgő fel)", 1),
+        ):
+            button = QToolButton()
+            button.setAutoRaise(True)
+            button.setText(text)
+            button.setToolTip(tip)
+            button.clicked.connect(lambda _c=False, st=step: self._zoom(st))
+            zoom_layout.addWidget(button)
+            if step == 0:
+                self.zoom_button = button
+        self._update_zoom_label()
+        fonts.zoom_signals.changed.connect(lambda _size: self._update_zoom_label())
+
         bar.addPermanentWidget(self.cursor_label)
+        bar.addPermanentWidget(zoom_box)
         bar.addPermanentWidget(self.ruff_label)
         bar.addPermanentWidget(self.venv_button)
         self._refresh_interpreter_status()
@@ -759,6 +963,7 @@ class MiniIDE(QMainWindow):
         self._load_interpreter_choice()
         self._refresh_interpreter_status()
         self.git.set_path(self.project_root)
+        self.search_panel.set_root(self.project_root)
         for i in range(self.tabs.count()):
             self._apply_tab_info(i)
         self._restart_terminal_if_running()

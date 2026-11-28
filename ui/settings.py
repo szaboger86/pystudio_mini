@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_ID
-from ui import explain, fonts, local_history, session, view_prefs
+from ui import explain, fonts, indent, local_history, session, view_prefs
 from ui.terminal import available_terminals
 from ui.theme import (
     COLOR_SCHEMES,
@@ -442,6 +442,31 @@ class SettingsDialog(QDialog):
             layout.addWidget(radio)
 
     def _build_appearance_editor(self, page: QWidget, layout: QVBoxLayout) -> None:
+        layout.addWidget(self._create_section_title("Behúzás (Tab)"))
+        layout.addWidget(
+            self._create_description_label(
+                "Egy Tab hány karakterrel vigye beljebb a sort. A Tab mindig szóközöket szúr be; "
+                "több sor kijelölésével a sorokat tolja beljebb, a Shift+Tab kijjebb hozza őket. "
+                "Pythonhoz a 4 a szokásos (PEP 8)."
+            )
+        )
+        for key, (label_text, _suffixes, _default) in indent.GROUPS.items():
+            row = QHBoxLayout()
+            label = QLabel(label_text)
+            label.setObjectName("settingsFieldLabel")
+            spin = QSpinBox()
+            spin.setObjectName("settingsSpinBox")
+            spin.setRange(indent.MIN_WIDTH, indent.MAX_WIDTH)
+            spin.setSuffix(" szóköz")
+            spin.setValue(indent.group_width(key))
+            spin.valueChanged.connect(
+                lambda v, k=key: (indent.set_group_width(k, v), self._on_appearance_changed())
+            )
+            row.addWidget(label)
+            row.addStretch(1)
+            row.addWidget(spin)
+            layout.addLayout(row)
+
         layout.addWidget(self._create_section_title("Láthatatlan karakterek – szóközök, tabulátorok"))
         layout.addWidget(
             self._create_description_label(
