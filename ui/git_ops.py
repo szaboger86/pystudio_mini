@@ -123,8 +123,20 @@ def human_time(timestamp: int, now: float | None = None) -> str:
 
 
 def history(root: Path, limit: int = 200) -> list[CommitInfo]:
+    return _log(root, f"-n{limit}")
+
+
+def commits_between(root: Path, base: str, tip: str, limit: int = 1000) -> list[CommitInfo]:
+    """A tip-ben megvan, a base-ben nincs (git log base..tip) – a legújabb elöl.
+    Pl. commits_between(root, "origin/dev", "dev") = ami csak helyben van (↑)."""
+    return _log(root, f"-n{limit}", f"{base}..{tip}")
+
+
+def _log(root: Path, *args: str) -> list[CommitInfo]:
     fmt = "%H%x1f%h%x1f%s%x1f%at%x1f%an%x1f%D"
-    ok, out = run_git(root, "log", f"-n{limit}", f"--format={fmt}")
+    # strip=False: a "\x1f" a Pythonban szóköznek számít, így a strip() levágná az utolsó
+    # sor üres %D mezőjének elválasztóját – és vele eltűnne a legrégebbi commit
+    ok, out = run_git(root, "log", *args, f"--format={fmt}", strip=False)
     if not ok:
         return []
     commits = []

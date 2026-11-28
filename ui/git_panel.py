@@ -48,7 +48,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui import git_ops
-from ui.commit_view import ChangesDialog
+from ui.commit_view import ChangesDialog, commit_content
 from ui.git import is_valid_branch_name, local_branches
 from ui.merge_dialog import MergeDialog
 from ui.settings import remote_mode
@@ -771,21 +771,7 @@ class GitPanel(QWidget):
         self._result(ok, out, f"Elvetve: {change.path}")
 
     def _show_commit(self, sha: str):
-        root = self.root
-        parent = git_ops.commit_parent(root, sha)
-        note = ""
-        if git_ops.is_merge_commit(root, sha):
-            note = (
-                f"<b>Összefésülő (merge) commit.</b> A bal oldal a célág áthozás előtti állapota "
-                f"(első szülő, {parent[:7]}), a jobb az áthozás utáni – így az látszik, mi jött át."
-            )
-        ChangesDialog(
-            self, f"Commit {sha[:7]}", git_ops.commit_summary(root, sha),
-            git_ops.changed_files(root, parent, sha),
-            lambda f: (git_ops.file_at(root, parent, f.old_path), git_ops.file_at(root, sha, f.path)),
-            f"Előtte ({parent[:7]})" if parent else "Előtte (üres – ez az első commit)",
-            f"Utána ({sha[:7]})", note=note,
-        ).exec()
+        ChangesDialog(self, f"Commit {sha[:7]}", **commit_content(self.root, sha)).exec()
 
     def _history_menu(self, pos):
         item = self.history.itemAt(pos)

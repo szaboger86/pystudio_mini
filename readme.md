@@ -82,7 +82,10 @@ pystudio_mini/
   A szerkesztő színei külön választhatók (ui/theme.py EDITOR).
 
 Git (állapotsor bal oldala): ág neve, ● módosított, +új fájlok, ✔ tiszta, ⚠ ütközés.
-Kattintásra: helyi ágak (perjeles ágak almenüben), váltás, új ág, git init.
+Kattintásra két oszlop (ui/branch_grid.py): bal oldalt a helyi ágak (váltás), jobb oldalt a
+távoli ágak csak támpontként – kattintani ott csak a csak fent lévő ágra lehet (helyi pár
+létrehozása). Eltérésnél ⓘ: az eltérő commitok egyenként, összehasonlítással
+(ui/branch_compare.py). Alatta új ág, git init.
 Ágváltáskor a nem mentett fájlokat menteni kell; utána a nyitott fájlok újratöltődnek.
 Nem commitolt változások ágváltáskor (Beállítások → Git), alapból VSCode-szerűen:
   a változások jönnek az új ágra (git switch); ütközésnél kérdez:
@@ -117,8 +120,8 @@ Commit (csak a kipipált fájlok) / Pillanatkép, Változások (dupla klikk: kü
 visszavonás új commitban, új ág innen, visszaállás – előtte mentő ág: mentes/<ág>-<idő>).
 Build and Backup: Futtatás menü / eszköztár – a külön programot indítja (build-gui).
 GitHub (ha a projektnek van távoli tárolója): a Git panelen az ágak eltérése (↑ csak itt, ↓ csak
-fent, ✔ egyezik) és ⇣ Letöltés (fetch) / ⇣ Frissítés (pull) / ⇡ Feltöltés (push) gomb; az ágmenüben
-„Távoli ágak”. Feltöltés előtt rákérdez, felülírás (force push) nincs. Beállítások → Git → GitHub:
+fent, ✔ egyezik) és ⇣ Letöltés (fetch) / ⇣ Frissítés (pull) / ⇡ Feltöltés (push) gomb; az ágmenü
+jobb oszlopában a távoli ágak, fejlécében ⇣ Letöltés. Feltöltés előtt rákérdez, felülírás (force push) nincs. Beállítások → Git → GitHub:
 használom / nem használom (szürke gombok) / rejtve. Bejelentkezés SSH-kulccsal (git@github.com:…).
 
 
