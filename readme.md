@@ -21,6 +21,15 @@ pystudio_mini/
     ├── color_scheme.py        # to_dark_qss (sötét a világosból), paletták, rendszerikonok
     ├── icons.py               # Saját SVG-ikonok – csak tartalék, ha nincs rendszer-ikontéma
     ├── about_dialog.py        # Névjegy (verzió, csatorna, futtatókörnyezet)
+    ├── legend_dialog.py       # Súgó → Jelek és rövidítések (F1): M/A/D, ↑ ↓, ✔ … magyarázata
+    ├── help_topics.py         # Súgó → Témakörök (Shift+F1); tartalom: ui/help/*.md
+    ├── ai.py                  # ✨ AI-segédek: commit üzenet, ellenőrzés, Mit jelent? (claude -p)
+    ├── find_bar.py            # Ctrl+F / Ctrl+H: keresés és csere a fájlban
+    ├── search_panel.py        # Ctrl+Shift+F: keresés és csere a projektben (oldalsáv)
+    ├── minimap.py             # Nézet → Minimap (kódtérkép)
+    ├── completion.py          # Kódkiegészítés (jedi), Tab-gyorstipp
+    ├── indent.py              # Tab-szélesség fájltípusonként
+    ├── undo_history.py        # Visszavonás leírással: Ctrl+Z tooltip, Visszavonás ▾ lista
     ├── fonts.py               # Szerkesztő/terminál betűtípus (KDE fixed → JetBrains Mono → Hack …)
     ├── styles/
     │   ├── breeze_style.qss   # Stílusok (világos); a sötétet a program állítja elő
@@ -82,7 +91,10 @@ pystudio_mini/
   A szerkesztő színei külön választhatók (ui/theme.py EDITOR).
 
 Git (állapotsor bal oldala): ág neve, ● módosított, +új fájlok, ✔ tiszta, ⚠ ütközés.
-Kattintásra: helyi ágak (perjeles ágak almenüben), váltás, új ág, git init.
+Kattintásra két oszlop (ui/branch_grid.py): bal oldalt a helyi ágak (váltás), jobb oldalt a
+távoli ágak csak támpontként – kattintani ott csak a csak fent lévő ágra lehet (helyi pár
+létrehozása). Eltérésnél ⓘ: az eltérő commitok egyenként, összehasonlítással
+(ui/branch_compare.py). Alatta új ág, git init.
 Ágváltáskor a nem mentett fájlokat menteni kell; utána a nyitott fájlok újratöltődnek.
 Nem commitolt változások ágváltáskor (Beállítások → Git), alapból VSCode-szerűen:
   a változások jönnek az új ágra (git switch); ütközésnél kérdez:
@@ -117,8 +129,8 @@ Commit (csak a kipipált fájlok) / Pillanatkép, Változások (dupla klikk: kü
 visszavonás új commitban, új ág innen, visszaállás – előtte mentő ág: mentes/<ág>-<idő>).
 Build and Backup: Futtatás menü / eszköztár – a külön programot indítja (build-gui).
 GitHub (ha a projektnek van távoli tárolója): a Git panelen az ágak eltérése (↑ csak itt, ↓ csak
-fent, ✔ egyezik) és ⇣ Letöltés (fetch) / ⇣ Frissítés (pull) / ⇡ Feltöltés (push) gomb; az ágmenüben
-„Távoli ágak”. Feltöltés előtt rákérdez, felülírás (force push) nincs. Beállítások → Git → GitHub:
+fent, ✔ egyezik) és ⇣ Letöltés (fetch) / ⇣ Frissítés (pull) / ⇡ Feltöltés (push) gomb; az ágmenü
+jobb oszlopában a távoli ágak, fejlécében ⇣ Letöltés. Feltöltés előtt rákérdez, felülírás (force push) nincs. Beállítások → Git → GitHub:
 használom / nem használom (szürke gombok) / rejtve. Bejelentkezés SSH-kulccsal (git@github.com:…).
 
 
@@ -144,6 +156,9 @@ Ez a szakasz a PyStudio saját kódmagyarázójának is forrása: a szerkesztőb
 sorok végén a kék **ⓘ** jel azt jelenti, hogy itt (egy `###` címsor alatt) le van írva az adott
 függvény – kattintásra jobb oldalt megjelenik, Claude és tokenfogyasztás nélkül. Ahol nincs
 leírás, ott narancs **Ⓒ** jel van: azt Claude magyarázná el (az előfizetés keretéből, előtte rákérdez).
+A Claude-magyarázatok a projektbe kerülnek: `.pystudio/explain/<fájl>/<Osztály.függvény>.md`
+(commitolható – a többi gépen sem kell újra kérdezni). Ha a kód azóta változott, a régi
+magyarázat „⚠ elavult” jelzéssel látszik; Újra = friss. Beállítások → Kódmagyarázat → Tárolás.
 
 
 ## main.py – indítás

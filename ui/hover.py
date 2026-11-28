@@ -31,6 +31,8 @@ except ImportError:  # a súgó ilyenkor egyszerűen nem jelenik meg
     jedi = None
 
 MAX_DOC = 1500
+# A teljes lista kell: a további gépelés ebből szűr (pl. PySide6. → QtWidgets ábécében hátul van)
+MAX_COMPLETIONS = 3000
 
 
 def available() -> bool:
@@ -41,6 +43,8 @@ class HoverService(QObject):
     """Egyetlen háttérszál: a kérések sorban futnak, a régieket a hívó eldobja."""
 
     ready = Signal(int, str)  # kérés azonosítója, HTML ("" = nincs mit mutatni)
+    # Kódkiegészítés: kérés azonosítója, [(név, fajta), …] – ui/completion.py
+    completions_ready = Signal(int, list)
 
     def __init__(self) -> None:
         super().__init__()
@@ -56,7 +60,26 @@ class HoverService(QObject):
         self._pool.submit(self._run, request_id, code, path, project_root, python, line, column)
         return request_id
 
+    def complete(self, code: str, path: Path, project_root: Path | None, python: Path | None,
+                 line: int, column: int) -> int:
+        """Kódkiegészítés a (line 1-től, column 0-tól) helyen; az eredmény: completions_ready."""
+        request_id = next(self._ids)
+        self._pool.submit(self._run_complete, request_id, code, path, project_root, python, line, column)
+        return request_id
+
     # ------------------------------------------------------------ háttérszál
+
+    def _run_complete(self, request_id, code, path, project_root, python, line, column) -> None:
+        items: list[tuple[str, str]] = []
+        try:
+            project = jedi.Project(path=str(project_root)) if project_root else None
+            script = jedi.Script(code=code, path=str(path), project=project,
+                                 environment=self._environment(python))
+            for completion in script.complete(line, column)[:MAX_COMPLETIONS]:
+                items.append((completion.name, completion.type))
+        except Exception:  # noqa: BLE001 – a jedi ritkán elhasal; ilyenkor nincs lista
+            items = []
+        self.completions_ready.emit(request_id, items)
 
     def _warm_up(self) -> None:
         with contextlib.suppress(Exception):  # a bemelegítés hibája nem érdekes

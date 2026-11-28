@@ -18,6 +18,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QHBoxLayout,
     QInputDialog,
     QLabel,
     QMainWindow,
@@ -34,8 +35,10 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_NAME
-from ui import explain, git_ops, local_history, session, view_prefs
+from ui import ai, explain, fonts, git_ops, local_history, session, view_prefs
 from ui.about_dialog import AboutDialog
+from ui.branch_compare import BranchCompareDialog
+from ui.branch_grid import BranchGrid
 from ui.branch_switch_dialog import BranchSwitchDialog, NewBranchDialog
 from ui.color_scheme import themed_icon
 from ui.conflict_bar import ConflictBar
@@ -51,6 +54,7 @@ from ui.git import (
     run_git,
 )
 from ui.git_panel import GitPanel
+from ui.help_topics import show_help
 from ui.history_dialog import LocalHistoryDialog
 from ui.hover import available as hover_available
 from ui.icons import icon as own_icon
@@ -65,10 +69,12 @@ from ui.interpreter import (
     venv_python,
 )
 from ui.invisibles import fix_text
+from ui.legend_dialog import show_legend
 from ui.linter import ruff_command, ruff_fix_and_format
 from ui.preview import PreviewPanel, preview_kind
 from ui.problems import ProblemsPanel
 from ui.project_tree import ProjectTreeWidget
+from ui.search_panel import SearchPanel
 from ui.settings import (
     TOOLBAR_STYLES,
     SettingsDialog,
@@ -152,6 +158,24 @@ class MiniIDE(QMainWindow):
         self.history_action.setShortcut(QKeySequence("Ctrl+Alt+H"))
         self.history_action.setToolTip("Az aktuális fájl korábbi, mentett változatai (a gittől függetlenül)")
         self.history_action.triggered.connect(lambda: self.show_local_history())
+        # Visszavonás ▾ / Mégis ▾ – mint a Writerben: a nyílra kattintva a lépések listája,
+        # abból választva egyszerre több lépés vonható vissza (ui/undo_history.py).
+        # Gyorsbillentyűt nem kapnak: a Ctrl+Z / Ctrl+Y-t a szerkesztő maga kezeli.
+        self.undo_action = QAction("Visszavonás", self)
+        self.undo_action.setToolTip("Visszavonás (Ctrl+Z) – a nyílnál a lépések listája")
+        self.undo_action.triggered.connect(lambda: self._with_editor(lambda ed: ed.undo_with_hint()))
+        self.undo_menu = QMenu(self)
+        self.undo_menu.setToolTipsVisible(True)
+        self.undo_menu.aboutToShow.connect(lambda: self._fill_history_menu(self.undo_menu, undo=True))
+        self.undo_action.setMenu(self.undo_menu)
+        self.redo_action = QAction("Mégis", self)
+        self.redo_action.setToolTip("Mégis / újra (Ctrl+Y) – a nyílnál a lépések listája")
+        self.redo_action.triggered.connect(lambda: self._with_editor(lambda ed: ed.redo_with_hint()))
+        self.redo_menu = QMenu(self)
+        self.redo_menu.setToolTipsVisible(True)
+        self.redo_menu.aboutToShow.connect(lambda: self._fill_history_menu(self.redo_menu, undo=False))
+        self.redo_action.setMenu(self.redo_menu)
+
         self.save_as_action = QAction("Mentés másként…", self)
         self.save_as_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
         self.save_as_action.triggered.connect(self.save_as)
@@ -218,6 +242,35 @@ class MiniIDE(QMainWindow):
         if not hover_available():
             self.view_hover_action.setEnabled(False)
             self.view_hover_action.setText("Súgó rámutatáskor – telepítsd: sudo apt install python3-jedi")
+        self.view_minimap_action = view_toggle("Minimap (kódtérkép)", self._set_minimap_visible)
+        self.view_completion_action = view_toggle(
+            "Kódkiegészítés gépelés közben", lambda on: view_prefs.set_enabled(view_prefs.COMPLETION, on)
+        )
+        if not hover_available():
+            self.view_completion_action.setEnabled(False)
+
+        # Keresés / csere a fájlban (a szerkesztő jobb felső sarkában, ui/find_bar.py)
+        self.find_action = QAction("Keresés a fájlban…", self)
+        self.find_action.setShortcut(QKeySequence("Ctrl+F"))
+        self.find_action.triggered.connect(lambda: self._with_editor(lambda ed: ed.show_find()))
+        self.search_project_action = QAction("Keresés a projektben…", self)
+        self.search_project_action.setShortcut(QKeySequence("Ctrl+Shift+F"))
+        self.search_project_action.triggered.connect(self.show_project_search)
+        self.replace_action = QAction("Csere a fájlban…", self)
+        self.replace_action.setShortcut(QKeySequence("Ctrl+H"))
+        self.replace_action.triggered.connect(lambda: self._with_editor(lambda ed: ed.show_find(True)))
+
+        # Nagyítás (minden szerkesztőre; Ctrl+görgő is)
+        self.zoom_in_action = QAction("Nagyítás", self)
+        self.zoom_in_action.setShortcuts([QKeySequence("Ctrl++"), QKeySequence("Ctrl+=")])
+        self.zoom_in_action.triggered.connect(lambda: self._zoom(1))
+        self.zoom_out_action = QAction("Kicsinyítés", self)
+        self.zoom_out_action.setShortcut(QKeySequence("Ctrl+-"))
+        self.zoom_out_action.triggered.connect(lambda: self._zoom(-1))
+        self.zoom_reset_action = QAction("Eredeti méret (100%)", self)
+        self.zoom_reset_action.setShortcut(QKeySequence("Ctrl+0"))
+        self.zoom_reset_action.triggered.connect(lambda: self._zoom(0))
+
         self.preview_action = view_toggle(
             "Előnézet (Markdown, HTML)", self._set_preview_visible, "Ctrl+Shift+V"
         )
@@ -262,6 +315,16 @@ class MiniIDE(QMainWindow):
         self.external_terminal_action = QAction("Külső terminál nyitása a projektben", self)
         self.external_terminal_action.triggered.connect(self.open_terminal)
 
+        self.help_action = QAction("Témakörök…", self)
+        self.help_action.setShortcut(QKeySequence("Shift+F1"))
+        self.help_action.setToolTip("A PyStudio Mini súgója témakörönként, kereséssel")
+        self.help_action.triggered.connect(lambda: show_help(self))
+
+        self.legend_action = QAction("Jelek és rövidítések…", self)
+        self.legend_action.setShortcut(QKeySequence("F1"))
+        self.legend_action.setToolTip("A programban látható jelek és betűk (M, A, D, ↑, ↓, ✔ …) magyarázata")
+        self.legend_action.triggered.connect(lambda: show_legend(self))
+
         self.about_action = QAction("Névjegy", self)
         self.about_action.triggered.connect(lambda: AboutDialog(self).exec())
 
@@ -285,7 +348,16 @@ class MiniIDE(QMainWindow):
         self.git_panel.open_file = self.open_file
         self.git_panel.flash = self._flash
         self.git_panel.resolve_conflicts = self.resolve_conflicts
+        self.git_panel.ai_review = self.run_ai_review
+        self.git_panel.current_file = self._current_rel_file
         self.project_tree.add_view(self.git_panel, "Git")
+        # Oldalsáv harmadik nézete: keresés és csere a projektben (ui/search_panel.py)
+        self.search_panel = SearchPanel()
+        self.search_panel.open_at = self._open_at_match
+        self.search_panel.open_texts = self._open_editor_texts
+        self.search_panel.replace_in_editor = self._replace_in_open_editor
+        self.search_panel.flash = self._flash
+        self.project_tree.add_view(self.search_panel, "Keresés és csere (Ctrl+Shift+F)")
         # F2 / Delete a fában (csak ott, a szerkesztőben a Delete törlés marad)
         for shortcut, slot in (("F2", self.rename_path), ("Del", self.delete_path)):
             action = QAction(self.project_tree.tree)
@@ -333,6 +405,7 @@ class MiniIDE(QMainWindow):
         # Magyarázat (Claude) – az Előnézet mellett; a def sorok ⓘ jele nyitja meg
         self.explain_panel = ExplainPanel()
         self.explain_panel.close_requested.connect(self.explain_panel.hide)
+        self.explain_panel.goto_requested.connect(self._goto_from_ai)
         self.explain_panel.hide()
         self.editor_splitter.addWidget(self.explain_panel)
         self.editor_splitter.setCollapsible(0, False)
@@ -343,6 +416,7 @@ class MiniIDE(QMainWindow):
 
         self.problems = ProblemsPanel()
         self.problems.problem_activated.connect(self._goto_problem)
+        self.problems.explain_requested.connect(self.explain_problem)
         self.problems.count_changed.connect(self._update_problems_title)
 
         # Alsó panel: Terminál és Problémák fül
@@ -423,6 +497,10 @@ class MiniIDE(QMainWindow):
         file_menu.addAction(self.exit_action)
 
         code_menu = menubar.addMenu("Kód")
+        code_menu.addAction(self.find_action)
+        code_menu.addAction(self.replace_action)
+        code_menu.addAction(self.search_project_action)
+        code_menu.addSeparator()
         code_menu.addAction(self.format_action)
         code_menu.addAction(self.fix_invisibles_action)
 
@@ -431,6 +509,11 @@ class MiniIDE(QMainWindow):
         view_menu.addAction(self.view_panel_action)
         view_menu.addAction(self.view_statusbar_action)
         view_menu.addAction(self.preview_action)
+        view_menu.addAction(self.view_minimap_action)
+        zoom_menu = view_menu.addMenu("Nagyítás")
+        zoom_menu.addAction(self.zoom_in_action)
+        zoom_menu.addAction(self.zoom_out_action)
+        zoom_menu.addAction(self.zoom_reset_action)
         view_menu.addSeparator()
         toolbar_menu = view_menu.addMenu("Eszköztár")
         toolbar_menu.addAction(self.toolbar_standard_action)
@@ -442,6 +525,7 @@ class MiniIDE(QMainWindow):
         view_menu.addAction(self.view_ruff_action)
         view_menu.addAction(self.view_lens_action)
         view_menu.addAction(self.view_hover_action)
+        view_menu.addAction(self.view_completion_action)
         invisible_menu = view_menu.addMenu("Láthatatlan karakterek")
         invisible_menu.setToolTipsVisible(True)
         for action in self.whitespace_actions.values():
@@ -464,6 +548,9 @@ class MiniIDE(QMainWindow):
         run_menu.addAction(self.external_terminal_action)
 
         help_menu = menubar.addMenu("Súgó")
+        help_menu.addAction(self.help_action)
+        help_menu.addAction(self.legend_action)
+        help_menu.addSeparator()
         help_menu.addAction(self.about_action)
 
     # Az eszköztár tartalma adatként: egy későbbi szalagos (ribbon) mód is ebből
@@ -473,6 +560,9 @@ class MiniIDE(QMainWindow):
         "open_folder_action",
         "open_file_action",
         "save_action",
+        "|",
+        "undo_action",
+        "redo_action",
         "|",
         "run_action",
         "stop_action",
@@ -491,6 +581,8 @@ class MiniIDE(QMainWindow):
         "open_folder_action": ("folder-open", "folder-open"),
         "open_file_action": ("document-open", "document-open"),
         "save_action": ("document-save", "document-save"),
+        "undo_action": ("edit-undo", "undo"),
+        "redo_action": ("edit-redo", "redo"),
         "format_action": ("format-text-code", "format"),
         "run_action": ("media-playback-start", "run"),
         "package_action": ("package-x-generic", "document-save"),
@@ -501,6 +593,7 @@ class MiniIDE(QMainWindow):
         "settings_action": ("configure", "settings"),
         "exit_action": ("application-exit", "exit"),
         "about_action": ("help-about", "python"),
+        "legend_action": ("help-contents", "python"),
     }
 
     def _setup_toolbar(self):
@@ -516,6 +609,11 @@ class MiniIDE(QMainWindow):
                 # Súgó a gyorsbillentyűvel (csak-ikon módban ebből tudható, mi mit csinál)
                 shortcut = action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
                 action.setToolTip(f"{action.text()} ({shortcut})" if shortcut else action.text())
+        # Visszavonás / Mégis: a gomb maga egy lépés, a nyíl a lista (mint a Writerben)
+        for action in (self.undo_action, self.redo_action):
+            button = self.toolbar.widgetForAction(action)
+            if isinstance(button, QToolButton):
+                button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         self.apply_toolbar_style()
         self._apply_icons()
         theme_signals.changed.connect(self._apply_icons)
@@ -540,6 +638,8 @@ class MiniIDE(QMainWindow):
             (self.view_lens_action, view_prefs.ERROR_LENS, None),
             (self.view_hover_action, view_prefs.HOVER, None),
             (self.preview_action, view_prefs.PREVIEW, self.preview.setVisible),
+            (self.view_minimap_action, view_prefs.MINIMAP, None),
+            (self.view_completion_action, view_prefs.COMPLETION, None),
         ):
             on = view_prefs.enabled(key)
             action.blockSignals(True)
@@ -627,6 +727,107 @@ class MiniIDE(QMainWindow):
             window.view_hover_action.blockSignals(False)
 
     @staticmethod
+    def _set_minimap_visible(on: bool):
+        view_prefs.set_enabled(view_prefs.MINIMAP, on)
+        for window in _windows:
+            window.view_minimap_action.blockSignals(True)
+            window.view_minimap_action.setChecked(on)
+            window.view_minimap_action.blockSignals(False)
+            for i in range(window.tabs.count()):
+                editor = window.tabs.widget(i)
+                if isinstance(editor, CodeEditor):
+                    editor.set_minimap_visible(on)
+
+    MAX_HISTORY_ITEMS = 40
+
+    def _fill_history_menu(self, menu: QMenu, undo: bool):
+        """Visszavonás ▾ / Mégis ▾ lista: a k. elemet választva k lépés történik egyszerre."""
+        menu.clear()
+        editor = self.tabs.currentWidget()
+        if not isinstance(editor, CodeEditor):
+            menu.addAction("Nincs megnyitott fájl").setEnabled(False)
+            return
+        history = editor.undo_history
+        labels = history.undo_labels() if undo else history.redo_labels()
+        self._menu_header(menu, "Visszavonandó műveletek" if undo else "Újra elvégezhető műveletek")
+        if not labels:
+            menu.addAction("    nincs").setEnabled(False)
+            return
+        for count, label in enumerate(labels[: self.MAX_HISTORY_ITEMS], start=1):
+            action = menu.addAction(f"    {label}")
+            action.setToolTip(
+                f"{count} lépés {'visszavonása' if undo else 'újra elvégzése'} – idáig bezárólag"
+            )
+            if undo:
+                action.triggered.connect(lambda _c=False, ed=editor, n=count: ed.undo_with_hint(n))
+            else:
+                action.triggered.connect(lambda _c=False, ed=editor, n=count: ed.redo_with_hint(n))
+        if len(labels) > self.MAX_HISTORY_ITEMS:
+            menu.addAction(f"    … és még {len(labels) - self.MAX_HISTORY_ITEMS} lépés").setEnabled(False)
+
+    def show_project_search(self):
+        """Ctrl+Shift+F: oldalsáv → Keresés; a kijelölt szöveg (ha egy soros) lesz a keresett."""
+        if not self.view_tree_action.isChecked():
+            self.view_tree_action.setChecked(True)
+        self.project_tree.show_view(2)
+        editor = self.tabs.currentWidget()
+        selected = editor.textCursor().selectedText() if isinstance(editor, CodeEditor) else ""
+        self.search_panel.focus_query(selected if "\u2029" not in selected else "")
+
+    def _open_at_match(self, path: Path, line: int, column: int, length: int):
+        """Keresési találat: a fájl megnyitása, a találat kijelölve, középre görgetve."""
+        self.open_file(path)
+        editor = self.tabs.currentWidget()
+        if not isinstance(editor, CodeEditor) or editor.file_path != path.resolve():
+            return
+        block = editor.document().findBlockByNumber(line - 1)
+        if not block.isValid():
+            return
+        cursor = editor.textCursor()
+        cursor.setPosition(block.position() + min(column, block.length() - 1))
+        cursor.setPosition(
+            block.position() + min(column + length, block.length() - 1), QTextCursor.MoveMode.KeepAnchor
+        )
+        editor.setTextCursor(cursor)
+        editor.centerCursor()
+        editor.setFocus()
+
+    def _open_editor_texts(self) -> dict[Path, str]:
+        return {
+            self.tabs.widget(i).file_path.resolve(): self.tabs.widget(i).toPlainText()
+            for i in range(self.tabs.count())
+            if isinstance(self.tabs.widget(i), CodeEditor)
+        }
+
+    def _replace_in_open_editor(self, path: Path, text: str) -> bool:
+        idx = self._tab_index_of(path)
+        editor = self.tabs.widget(idx) if idx != -1 else None
+        if not isinstance(editor, CodeEditor):
+            return False
+        editor.replace_text(text)  # egy visszavonható lépés; a fül *-gal jelzi a mentetlent
+        return True
+
+    def _with_editor(self, action):
+        editor = self.tabs.currentWidget()
+        if isinstance(editor, CodeEditor):
+            action(editor)
+        else:
+            self._flash("Nincs megnyitott fájl")
+
+    def _zoom(self, step: int):
+        size = fonts.change_editor_zoom(step)
+        percent = fonts.zoom_percent()
+        note = " – eredeti méret" if percent == 100 else ""
+        self._flash(f"Nagyítás: {percent}% ({size} pt){note}", 2500)
+
+    def _update_zoom_label(self):
+        percent = fonts.zoom_percent()
+        self.zoom_button.setText(f"{percent}%")
+        font = self.zoom_button.font()
+        font.setBold(percent != 100)  # eltérő nagyításnál feltűnőbb
+        self.zoom_button.setFont(font)
+
+    @staticmethod
     def _set_error_lens_enabled(on: bool):
         view_prefs.set_enabled(view_prefs.ERROR_LENS, on)
         for window in _windows:
@@ -668,6 +869,9 @@ class MiniIDE(QMainWindow):
         self.project_tree.set_view_icon(
             1, themed_icon("vcs-branch", dark, lambda: own_icon("branch"))
         )
+        self.project_tree.set_view_icon(
+            2, themed_icon("edit-find", dark, lambda: own_icon("document-open"))
+        )
         if hasattr(self, "venv_button"):
             self._refresh_interpreter_status()  # a venv-ikon is a színmódhoz igazodjon
 
@@ -707,7 +911,29 @@ class MiniIDE(QMainWindow):
         self.venv_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.venv_button.setMenu(self.venv_menu)
 
+        # Nagyítás: [−] [100%] [+] – a százalékra kattintva vissza az eredeti méretre
+        zoom_box = QWidget()
+        zoom_layout = QHBoxLayout(zoom_box)
+        zoom_layout.setContentsMargins(0, 0, 0, 0)
+        zoom_layout.setSpacing(0)
+        for text, tip, step in (
+            ("−", "Kicsinyítés (Ctrl+-, Ctrl+görgő le)", -1),
+            ("", "Szerkesztő nagyítása – kattintás: eredeti méret, 100% (Ctrl+0)", 0),
+            ("+", "Nagyítás (Ctrl++, Ctrl+görgő fel)", 1),
+        ):
+            button = QToolButton()
+            button.setAutoRaise(True)
+            button.setText(text)
+            button.setToolTip(tip)
+            button.clicked.connect(lambda _c=False, st=step: self._zoom(st))
+            zoom_layout.addWidget(button)
+            if step == 0:
+                self.zoom_button = button
+        self._update_zoom_label()
+        fonts.zoom_signals.changed.connect(lambda _size: self._update_zoom_label())
+
         bar.addPermanentWidget(self.cursor_label)
+        bar.addPermanentWidget(zoom_box)
         bar.addPermanentWidget(self.ruff_label)
         bar.addPermanentWidget(self.venv_button)
         self._refresh_interpreter_status()
@@ -748,6 +974,7 @@ class MiniIDE(QMainWindow):
         self._load_interpreter_choice()
         self._refresh_interpreter_status()
         self.git.set_path(self.project_root)
+        self.search_panel.set_root(self.project_root)
         for i in range(self.tabs.count()):
             self._apply_tab_info(i)
         self._restart_terminal_if_running()
@@ -855,6 +1082,7 @@ class MiniIDE(QMainWindow):
         editor.cursorPositionChanged.connect(self._update_cursor_label)
         editor.textChanged.connect(self._on_editor_text_changed)
         editor.explain_requested.connect(lambda line, ed=editor: self.explain_symbol(ed, line))
+        editor.error_explain_requested.connect(lambda diag, ed=editor: self.explain_problem(ed.file_path, diag))
         if hasattr(editor, "hover_context"):
             editor.hover_context = lambda: (self.project_root, self.current_python())
         editor.diagnostics_changed.connect(
@@ -1618,27 +1846,7 @@ class MiniIDE(QMainWindow):
         current = info.branch if info else None
         branches = local_branches(root)
 
-        self._menu_header(menu, "Helyi ágak")
-        # A perjeles ágak (pl. windows/dev) almenübe kerülnek a prefixük szerint
-        groups: dict[str, list[str]] = {}
-        for branch in branches:
-            prefix = branch.split("/", 1)[0] if "/" in branch else ""
-            groups.setdefault(prefix, []).append(branch)
-
-        for branch in groups.pop("", []):
-            self._add_branch_action(menu, branch, branch, current)
-        for prefix in sorted(groups):
-            sub = menu.addMenu(f"    {prefix}/")
-            sub.setToolTipsVisible(True)
-            for branch in groups[prefix]:
-                self._add_branch_action(sub, branch.split("/", 1)[1], branch, current)
-            if current in groups[prefix]:
-                sub.setTitle(f"    {prefix}/  ●")
-
-        if not branches:
-            menu.addAction("    még nincs commit").setEnabled(False)
-
-        self._add_remote_branches(menu, root, branches)
+        self._add_branch_grid(menu, root, branches, current)
 
         menu.addSeparator()
         new = menu.addAction("Új ág létrehozása…")
@@ -1656,40 +1864,40 @@ class MiniIDE(QMainWindow):
         new_from.triggered.connect(lambda: self.create_branch(choose_base=True))
         menu.addAction("Állapot frissítése").triggered.connect(self.git.refresh)
 
-    def _add_remote_branches(self, menu: QMenu, root: Path, branches: list[str]):
-        """Távoli ágak (pl. GitHub): mellettük az eltérés a helyi azonos nevű ágtól.
-        Kattintás: ha helyben is van ilyen ág, átvált rá; ha nincs, létrehozza és átvált."""
+    def _add_branch_grid(self, menu: QMenu, root: Path, branches: list[str], current: str | None):
+        """Két oszlop (ui/branch_grid.py): bal oldalt a helyi ágak (váltás), jobb oldalt a
+        távoli ágak csak támpontként – kattintani ott csak a CSAK fent lévő ágra lehet."""
         remote = git_ops.remote_name(root)
         mode = remote_mode()
-        if remote is None or mode == "hidden":
-            return
-        self._menu_header(menu, f"Távoli ágak ({remote})")
-        remote_list = git_ops.remote_branches(root, remote)
-        if not remote_list:
-            menu.addAction("    még nincs letöltve – Git panel: ⇣ Letöltés").setEnabled(False)
-        for branch in remote_list:
-            if branch in branches:
-                state = git_ops.ahead_behind(root, branch, f"{remote}/{branch}")
-                if state == (0, 0):
-                    note = "✔ egyezik a helyivel"
-                elif state is None:
-                    note = ""
-                else:
-                    note = "  ".join(x for x in (f"↑{state[0]} csak itt" if state[0] else "",
-                                                 f"↓{state[1]} csak fent" if state[1] else "") if x)
-            else:
-                note = "helyben nincs – kattintás: létrehozás"
-            action = menu.addAction(f"    {remote}/{branch}    {note}".rstrip())
-            action.setEnabled(mode == "on")
-            if branch in branches:
-                action.setToolTip(f"Váltás a helyi {branch} ágra (frissítés: Git panel → ⇣ Frissítés)")
-                action.triggered.connect(lambda _c=False, b=branch: self.switch_branch(b))
-            else:
-                action.setToolTip(f"Helyi {branch} ág létrehozása a(z) {remote}/{branch} alapján, és váltás rá")
-                action.triggered.connect(lambda _c=False, r=remote, b=branch: self._track_remote_branch(r, b))
-        fetch = menu.addAction("    ⇣ Letöltés a GitHubról (fetch)")
-        fetch.setEnabled(mode == "on")
-        fetch.triggered.connect(self.git_panel.do_fetch)
+        if mode == "hidden":
+            remote = None
+        remote_list = git_ops.remote_branches(root, remote) if remote else []
+        states = {
+            b: git_ops.ahead_behind(root, b, f"{remote}/{b}") for b in remote_list if b in branches
+        }
+        grid = BranchGrid(branches, current, remote, remote_list, states, remote_actions=mode == "on")
+
+        def later(func, *args):
+            # Előbb bezárul a menü, utána jön a git-művelet (párbeszédablak is jöhet)
+            menu.close()
+            QTimer.singleShot(0, lambda: func(*args))
+
+        grid.switch_requested.connect(lambda b: later(self.switch_branch, b))
+        if remote:
+            grid.track_requested.connect(lambda b: later(self._track_remote_branch, remote, b))
+        grid.fetch_requested.connect(lambda: later(self.git_panel.do_fetch))
+        if remote:
+            grid.compare_requested.connect(lambda b: later(self._compare_with_remote, remote, b))
+
+        action = QWidgetAction(menu)
+        action.setDefaultWidget(grid)
+        menu.addAction(action)
+
+    def _compare_with_remote(self, remote: str, branch: str):
+        """ⓘ az ágmenüben: a helyi ág és a GitHubon lévő párja közti eltérő commitok."""
+        root = self.git.root
+        if root is not None:
+            BranchCompareDialog(self, root, branch, remote).exec()
 
     def _track_remote_branch(self, remote: str, branch: str):
         root = self.git.root
@@ -1700,19 +1908,6 @@ class MiniIDE(QMainWindow):
             QMessageBox.warning(self, "Nem sikerült", output)
             return
         self._after_branch_change(f"Új helyi ág a GitHubról: {branch} ({remote}/{branch})")
-
-    def _add_branch_action(self, menu: QMenu, text: str, branch: str, current: str | None):
-        action = menu.addAction(f"    {text}")
-        action.setCheckable(True)
-        action.setChecked(branch == current)
-        if branch == current:
-            font = action.font()
-            font.setBold(True)
-            action.setFont(font)
-            action.setToolTip("Ez az aktuális ág")
-        else:
-            action.setToolTip(f"Váltás erre: {branch}")
-            action.triggered.connect(lambda _c=False, b=branch: self.switch_branch(b))
 
     def _save_all_before_git(self) -> bool:
         """Ágváltás előtt minden nyitott, módosított fájlt menteni kell. True = mehet."""
@@ -2049,9 +2244,15 @@ class MiniIDE(QMainWindow):
             return
         self.show_terminal_panel()
         work_dir = self._work_dir_for(editor)
+        python = str(self.current_python())
+        # Fejléc (mi fut, hol) és a végén a kilépési kód – egy grafikus program (pl. PySide)
+        # semmit nem ír a terminálba, így legalább látszik, hogy fut, és mikor fejeződött be
+        header = f"▶ {Path(python).name} {editor.file_path.name}   ({work_dir})"
         command = (
             f"clear; cd {shlex.quote(str(work_dir))} && "
-            f"{shlex.quote(str(self.current_python()))} {shlex.quote(str(editor.file_path))}"
+            f"{{ printf '\\033[90m%s\\033[0m\\n\\n' {shlex.quote(header)}; "
+            f"{shlex.quote(python)} {shlex.quote(str(editor.file_path))}; "
+            "printf '\\n\\033[90m[Kilépési kód: %s]\\033[0m\\n' \"$?\"; }"
         )
         self.terminal.run_command(command)
 
@@ -2254,8 +2455,75 @@ class MiniIDE(QMainWindow):
             splitter.setSizes([int(total * 0.55)] + [
                 int(total * 0.45 / len(side)) if i in side else 0 for i in range(1, splitter.count())
             ])
+        inside = self.project_root is not None and is_within(editor.file_path, self.project_root)
         label = self._relative(editor.file_path) if self.project_root else editor.file_path.name
-        self.explain_panel.explain(name, source, editor.toPlainText(), str(label), self.project_root)
+        qualname = explain.qualified_name(editor.toPlainText(), line)
+        rel_path = editor.file_path.relative_to(self.project_root).as_posix() if inside else None
+        self.explain_panel.explain(
+            name, source, editor.toPlainText(), str(label), self.project_root,
+            qualname=qualname, rel_path=rel_path,
+        )
+
+    # ------------------------------------------------------------ ✨ AI (ui/ai.py)
+
+    def _show_ai_panel(self):
+        if not self.explain_panel.isVisible():
+            self.explain_panel.show()
+            splitter = self.editor_splitter
+            total = sum(splitter.sizes())
+            side = [i for i in range(1, splitter.count()) if splitter.widget(i).isVisible()]
+            splitter.setSizes([int(total * 0.55)] + [
+                int(total * 0.45 / len(side)) if i in side else 0 for i in range(1, splitter.count())
+            ])
+
+    def explain_problem(self, path: Path, diag: dict):
+        """✨ Mit jelent? – a Ruff- / Python-hiba magyarázata a környező kód alapján."""
+        path = Path(path)
+        idx = self._tab_index_of(path.resolve())
+        editor = self.tabs.widget(idx) if idx != -1 else None
+        if isinstance(editor, CodeEditor):
+            text = editor.toPlainText()
+        else:
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                self._flash("A fájl nem olvasható")
+                return
+        label = path.relative_to(self.project_root).as_posix() if (
+            self.project_root and is_within(path, self.project_root)) else path.name
+        code = diag.get("code") or ""
+        rule = ai.ruff_rule_text(code) if diag.get("source", "ruff") == "ruff" else ""
+        prompt = ai.error_prompt(diag, label, text, rule)
+        self._show_ai_panel()
+        title = f"✨ Mit jelent? – {code + ': ' if code else ''}{diag['message']}"
+        self.explain_panel.run_ai(title[:140], prompt, "error",
+                                  question=f"{label}, {diag['location']['row']}. sor")
+
+    def run_ai_review(self, title: str, prompt: str, question: str = ""):
+        self._show_ai_panel()
+        self.explain_panel.run_ai(title, prompt, None, question=question)
+
+    def _current_rel_file(self) -> str | None:
+        editor = self.tabs.currentWidget()
+        if isinstance(editor, CodeEditor) and self.project_root and is_within(editor.file_path, self.project_root):
+            return editor.file_path.relative_to(self.project_root).as_posix()
+        return None
+
+    def _goto_from_ai(self, rel_path: str, line: int):
+        """A ✨ válaszban kattintott `fájl:sor` hivatkozás megnyitása."""
+        candidates = []
+        if self.project_root:
+            candidates.append(self.project_root / rel_path)
+            candidates += sorted(self.project_root.rglob(Path(rel_path).name))[:5]
+        target = next((c for c in candidates if c.is_file() and str(c).endswith(rel_path)), None)
+        target = target or next((c for c in candidates if c.is_file()), None)
+        if target is None:
+            self._flash(f"Nem találom: {rel_path}")
+            return
+        self.open_file(target)
+        editor = self.tabs.currentWidget()
+        if isinstance(editor, CodeEditor):
+            editor.goto(line, 1)
 
     def _tab_context_menu(self, pos):
         index = self.tabs.tabBar().tabAt(pos)
