@@ -36,6 +36,8 @@ from PySide6.QtWidgets import (
 from app_version import APP_NAME
 from ui import explain, git_ops, local_history, session, view_prefs
 from ui.about_dialog import AboutDialog
+from ui.branch_compare import BranchCompareDialog
+from ui.branch_grid import BranchGrid
 from ui.branch_switch_dialog import BranchSwitchDialog, NewBranchDialog
 from ui.color_scheme import themed_icon
 from ui.conflict_bar import ConflictBar
@@ -1618,27 +1620,7 @@ class MiniIDE(QMainWindow):
         current = info.branch if info else None
         branches = local_branches(root)
 
-        self._menu_header(menu, "Helyi ágak")
-        # A perjeles ágak (pl. windows/dev) almenübe kerülnek a prefixük szerint
-        groups: dict[str, list[str]] = {}
-        for branch in branches:
-            prefix = branch.split("/", 1)[0] if "/" in branch else ""
-            groups.setdefault(prefix, []).append(branch)
-
-        for branch in groups.pop("", []):
-            self._add_branch_action(menu, branch, branch, current)
-        for prefix in sorted(groups):
-            sub = menu.addMenu(f"    {prefix}/")
-            sub.setToolTipsVisible(True)
-            for branch in groups[prefix]:
-                self._add_branch_action(sub, branch.split("/", 1)[1], branch, current)
-            if current in groups[prefix]:
-                sub.setTitle(f"    {prefix}/  ●")
-
-        if not branches:
-            menu.addAction("    még nincs commit").setEnabled(False)
-
-        self._add_remote_branches(menu, root, branches)
+        self._add_branch_grid(menu, root, branches, current)
 
         menu.addSeparator()
         new = menu.addAction("Új ág létrehozása…")
@@ -1656,40 +1638,40 @@ class MiniIDE(QMainWindow):
         new_from.triggered.connect(lambda: self.create_branch(choose_base=True))
         menu.addAction("Állapot frissítése").triggered.connect(self.git.refresh)
 
-    def _add_remote_branches(self, menu: QMenu, root: Path, branches: list[str]):
-        """Távoli ágak (pl. GitHub): mellettük az eltérés a helyi azonos nevű ágtól.
-        Kattintás: ha helyben is van ilyen ág, átvált rá; ha nincs, létrehozza és átvált."""
+    def _add_branch_grid(self, menu: QMenu, root: Path, branches: list[str], current: str | None):
+        """Két oszlop (ui/branch_grid.py): bal oldalt a helyi ágak (váltás), jobb oldalt a
+        távoli ágak csak támpontként – kattintani ott csak a CSAK fent lévő ágra lehet."""
         remote = git_ops.remote_name(root)
         mode = remote_mode()
-        if remote is None or mode == "hidden":
-            return
-        self._menu_header(menu, f"Távoli ágak ({remote})")
-        remote_list = git_ops.remote_branches(root, remote)
-        if not remote_list:
-            menu.addAction("    még nincs letöltve – Git panel: ⇣ Letöltés").setEnabled(False)
-        for branch in remote_list:
-            if branch in branches:
-                state = git_ops.ahead_behind(root, branch, f"{remote}/{branch}")
-                if state == (0, 0):
-                    note = "✔ egyezik a helyivel"
-                elif state is None:
-                    note = ""
-                else:
-                    note = "  ".join(x for x in (f"↑{state[0]} csak itt" if state[0] else "",
-                                                 f"↓{state[1]} csak fent" if state[1] else "") if x)
-            else:
-                note = "helyben nincs – kattintás: létrehozás"
-            action = menu.addAction(f"    {remote}/{branch}    {note}".rstrip())
-            action.setEnabled(mode == "on")
-            if branch in branches:
-                action.setToolTip(f"Váltás a helyi {branch} ágra (frissítés: Git panel → ⇣ Frissítés)")
-                action.triggered.connect(lambda _c=False, b=branch: self.switch_branch(b))
-            else:
-                action.setToolTip(f"Helyi {branch} ág létrehozása a(z) {remote}/{branch} alapján, és váltás rá")
-                action.triggered.connect(lambda _c=False, r=remote, b=branch: self._track_remote_branch(r, b))
-        fetch = menu.addAction("    ⇣ Letöltés a GitHubról (fetch)")
-        fetch.setEnabled(mode == "on")
-        fetch.triggered.connect(self.git_panel.do_fetch)
+        if mode == "hidden":
+            remote = None
+        remote_list = git_ops.remote_branches(root, remote) if remote else []
+        states = {
+            b: git_ops.ahead_behind(root, b, f"{remote}/{b}") for b in remote_list if b in branches
+        }
+        grid = BranchGrid(branches, current, remote, remote_list, states, remote_actions=mode == "on")
+
+        def later(func, *args):
+            # Előbb bezárul a menü, utána jön a git-művelet (párbeszédablak is jöhet)
+            menu.close()
+            QTimer.singleShot(0, lambda: func(*args))
+
+        grid.switch_requested.connect(lambda b: later(self.switch_branch, b))
+        if remote:
+            grid.track_requested.connect(lambda b: later(self._track_remote_branch, remote, b))
+        grid.fetch_requested.connect(lambda: later(self.git_panel.do_fetch))
+        if remote:
+            grid.compare_requested.connect(lambda b: later(self._compare_with_remote, remote, b))
+
+        action = QWidgetAction(menu)
+        action.setDefaultWidget(grid)
+        menu.addAction(action)
+
+    def _compare_with_remote(self, remote: str, branch: str):
+        """ⓘ az ágmenüben: a helyi ág és a GitHubon lévő párja közti eltérő commitok."""
+        root = self.git.root
+        if root is not None:
+            BranchCompareDialog(self, root, branch, remote).exec()
 
     def _track_remote_branch(self, remote: str, branch: str):
         root = self.git.root
@@ -1700,19 +1682,6 @@ class MiniIDE(QMainWindow):
             QMessageBox.warning(self, "Nem sikerült", output)
             return
         self._after_branch_change(f"Új helyi ág a GitHubról: {branch} ({remote}/{branch})")
-
-    def _add_branch_action(self, menu: QMenu, text: str, branch: str, current: str | None):
-        action = menu.addAction(f"    {text}")
-        action.setCheckable(True)
-        action.setChecked(branch == current)
-        if branch == current:
-            font = action.font()
-            font.setBold(True)
-            action.setFont(font)
-            action.setToolTip("Ez az aktuális ág")
-        else:
-            action.setToolTip(f"Váltás erre: {branch}")
-            action.triggered.connect(lambda _c=False, b=branch: self.switch_branch(b))
 
     def _save_all_before_git(self) -> bool:
         """Ágváltás előtt minden nyitott, módosított fájlt menteni kell. True = mehet."""
