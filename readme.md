@@ -116,6 +116,10 @@ Commit (csak a kipipált fájlok) / Pillanatkép, Változások (dupla klikk: kü
 (dev →(n)→ preview →(m)→ main), Commitok (jobb klikk: megtekintés, fájl visszaállítása,
 visszavonás új commitban, új ág innen, visszaállás – előtte mentő ág: mentes/<ág>-<idő>).
 Build and Backup: Futtatás menü / eszköztár – a külön programot indítja (build-gui).
+GitHub (ha a projektnek van távoli tárolója): a Git panelen az ágak eltérése (↑ csak itt, ↓ csak
+fent, ✔ egyezik) és ⇣ Letöltés (fetch) / ⇣ Frissítés (pull) / ⇡ Feltöltés (push) gomb; az ágmenüben
+„Távoli ágak”. Feltöltés előtt rákérdez, felülírás (force push) nincs. Beállítások → Git → GitHub:
+használom / nem használom (szürke gombok) / rejtve. Bejelentkezés SSH-kulccsal (git@github.com:…).
 
 
 
@@ -292,6 +296,26 @@ magyarázná. Kattintásra az `explain_requested` jelzés indul.
 Rámutatáskor a név alatti szót a háttérben futó jedi-vel kereti meg (`hover.HoverService`); a
 buborék akkor jelenik meg, ha az egér még ott van.
 
+
+## ui/git_panel.py – Git nézet (GitHub)
+
+### do_fetch
+⇣ Letöltés: `git fetch` a háttérben – megnézi, mi van a GitHubon; a helyi ágakhoz nem nyúl, csak
+a ↑ / ↓ számok frissülnek.
+
+### do_pull
+⇣ Frissítés: letöltés, majd ha csak a GitHubon van új, a helyi ág előrelép; ha mindkét helyen van
+új (két gépen dolgoztál), rákérdez, és beolvasztja (merge). Ütközésnél a megszokott Javítás / Elfogad
+folyamat jön. Semmit nem ír felül.
+
+### do_push
+⇡ Feltöltés: `git push` a háttérben, előtte rákérdez (mennyi commit megy fel, hova). Felülírás
+(force push) nincs: ha a GitHubon újabb van, a GitHub elutasítja, és a program a Frissítést javasolja.
+Új ágnál a feltöltés létrehozza és összeköti a távoli ággal (`-u`).
+
+### _run_remote
+A hálózati git-műveletek futtatója (QProcess, háttérben): jelszót nem kér (`GIT_TERMINAL_PROMPT=0`,
+SSH BatchMode), így nem akad meg; a hibát érthető magyar tanáccsá alakítja (`explain_remote_error`).
 
 ## ui/git_ops.py – git-műveletek
 

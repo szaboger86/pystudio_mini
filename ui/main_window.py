@@ -75,6 +75,7 @@ from ui.settings import (
     app_settings,
     branch_switch_mode,
     external_terminal,
+    remote_mode,
     run_mode,
     toolbar_style,
 )
@@ -1637,6 +1638,8 @@ class MiniIDE(QMainWindow):
         if not branches:
             menu.addAction("    még nincs commit").setEnabled(False)
 
+        self._add_remote_branches(menu, root, branches)
+
         menu.addSeparator()
         new = menu.addAction("Új ág létrehozása…")
         new.setToolTip(
@@ -1652,6 +1655,51 @@ class MiniIDE(QMainWindow):
         new_from.setEnabled(bool(branches))
         new_from.triggered.connect(lambda: self.create_branch(choose_base=True))
         menu.addAction("Állapot frissítése").triggered.connect(self.git.refresh)
+
+    def _add_remote_branches(self, menu: QMenu, root: Path, branches: list[str]):
+        """Távoli ágak (pl. GitHub): mellettük az eltérés a helyi azonos nevű ágtól.
+        Kattintás: ha helyben is van ilyen ág, átvált rá; ha nincs, létrehozza és átvált."""
+        remote = git_ops.remote_name(root)
+        mode = remote_mode()
+        if remote is None or mode == "hidden":
+            return
+        self._menu_header(menu, f"Távoli ágak ({remote})")
+        remote_list = git_ops.remote_branches(root, remote)
+        if not remote_list:
+            menu.addAction("    még nincs letöltve – Git panel: ⇣ Letöltés").setEnabled(False)
+        for branch in remote_list:
+            if branch in branches:
+                state = git_ops.ahead_behind(root, branch, f"{remote}/{branch}")
+                if state == (0, 0):
+                    note = "✔ egyezik a helyivel"
+                elif state is None:
+                    note = ""
+                else:
+                    note = "  ".join(x for x in (f"↑{state[0]} csak itt" if state[0] else "",
+                                                 f"↓{state[1]} csak fent" if state[1] else "") if x)
+            else:
+                note = "helyben nincs – kattintás: létrehozás"
+            action = menu.addAction(f"    {remote}/{branch}    {note}".rstrip())
+            action.setEnabled(mode == "on")
+            if branch in branches:
+                action.setToolTip(f"Váltás a helyi {branch} ágra (frissítés: Git panel → ⇣ Frissítés)")
+                action.triggered.connect(lambda _c=False, b=branch: self.switch_branch(b))
+            else:
+                action.setToolTip(f"Helyi {branch} ág létrehozása a(z) {remote}/{branch} alapján, és váltás rá")
+                action.triggered.connect(lambda _c=False, r=remote, b=branch: self._track_remote_branch(r, b))
+        fetch = menu.addAction("    ⇣ Letöltés a GitHubról (fetch)")
+        fetch.setEnabled(mode == "on")
+        fetch.triggered.connect(self.git_panel.do_fetch)
+
+    def _track_remote_branch(self, remote: str, branch: str):
+        root = self.git.root
+        if root is None or not self._save_all_before_git():
+            return
+        ok, output = run_git(root, "switch", "-c", branch, "--track", f"{remote}/{branch}")
+        if not ok:
+            QMessageBox.warning(self, "Nem sikerült", output)
+            return
+        self._after_branch_change(f"Új helyi ág a GitHubról: {branch} ({remote}/{branch})")
 
     def _add_branch_action(self, menu: QMenu, text: str, branch: str, current: str | None):
         action = menu.addAction(f"    {text}")
@@ -2062,6 +2110,9 @@ class MiniIDE(QMainWindow):
             on_appearance_changed=self._apply_appearance_everywhere,
             on_reset_layout=self._reset_layout_everywhere,
         ).exec()
+        # A Git beállítások (pl. GitHub használata) a Git panelen azonnal látszódjanak
+        for window in _windows:
+            window.git_panel.mark_stale(window.git.info.branch if window.git.info else None)
 
     @staticmethod
     def _apply_appearance_everywhere():

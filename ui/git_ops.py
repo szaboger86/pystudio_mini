@@ -687,3 +687,90 @@ def abort_operation(root: Path) -> tuple[bool, str]:
         _forget_picked(root, state["target"], state.get("picked_now", []))
         _pick_state_file(root).unlink(missing_ok=True)
     return ok, out
+
+
+# ------------------------------------------------------------------ távoli tároló (GitHub)
+#
+# A hálózati műveletek (fetch / push) a Git panelen QProcess-szel, háttérben futnak
+# (lásd ui/git_panel.py: RemoteJob) – itt csak a gyors, helyi lekérdezések vannak.
+# Felülírás (force push) SOHA nincs: ha a GitHubon újabb van, előbb Frissítés kell.
+
+# Jelszót / felhasználónevet ne kérjen (a program nem tud válaszolni rá, megakadna):
+# SSH-kulccsal vagy elmentett hitelesítéssel működik; különben érthető hibát ad.
+REMOTE_ENV = {
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=15",
+}
+
+
+def remote_name(root: Path) -> str | None:
+    """Az elsődleges távoli tároló neve (origin, ha van; különben az első)."""
+    ok, out = run_git(root, "remote")
+    names = out.split() if ok else []
+    if not names:
+        return None
+    return "origin" if "origin" in names else names[0]
+
+
+def remote_url(root: Path, remote: str) -> str:
+    ok, out = run_git(root, "remote", "get-url", remote)
+    return out if ok else ""
+
+
+def remote_branches(root: Path, remote: str) -> list[str]:
+    """A távoli ágak rövid neve (pl. dev, main) – a legutóbbi letöltés (fetch) szerint."""
+    ok, out = run_git(root, "for-each-ref", "--format=%(refname:strip=3)", f"refs/remotes/{remote}")
+    return [b for b in out.splitlines() if b and b != "HEAD"] if ok else []
+
+
+def ahead_behind(root: Path, local: str, remote_ref: str) -> tuple[int, int] | None:
+    """(↑ mennyi van csak helyben, ↓ mennyi csak a távolin); None, ha nem összevethető."""
+    ok, out = run_git(root, "rev-list", "--left-right", "--count", f"{local}...{remote_ref}")
+    if not ok:
+        return None
+    try:
+        ahead, behind = (int(x) for x in out.split())
+    except ValueError:
+        return None
+    return ahead, behind
+
+
+def has_upstream(root: Path, branch: str) -> bool:
+    return run_git(root, "rev-parse", "--abbrev-ref", f"{branch}@{{upstream}}")[0]
+
+
+def fast_forward(root: Path, remote_ref: str) -> tuple[bool, str]:
+    """Frissítés, ha helyben nincs új commit: a helyi ág előrelép (semmit nem ír felül)."""
+    return run_git(root, "merge", "--ff-only", remote_ref)
+
+
+def merge_remote(root: Path, remote_ref: str, branch: str) -> tuple[str, str]:
+    """Frissítés elágazás esetén: a távoli változat beolvasztása (merge commit).
+    Az ág saját fájljai (app_version.py) itt NEM maradnak a helyiek – ugyanannak az
+    ágnak a másik gépen készült változata jön. Állapot: ok / conflict / error."""
+    if changes(root):
+        return "error", ("Előbb commitold (vagy tedd félre) a nem commitolt változásokat – "
+                         "a git csak tiszta munkamappába hoz át.")
+    ok, out = run_git(root, "merge", "--no-ff", "-m", f"Frissítés: {remote_ref} → {branch}", remote_ref)
+    if ok:
+        return "ok", ""
+    conflicts = conflicted_files(root)
+    if conflicts:
+        return "conflict", "\n".join(conflicts)
+    return "error", out
+
+
+def explain_remote_error(output: str) -> str:
+    """A git hálózati hibaüzenetéből érthető magyar tanács."""
+    text = output.lower()
+    if "permission denied (publickey)" in text or "could not read username" in text \
+            or "authentication failed" in text:
+        return ("A GitHub nem engedte be a gépet. SSH-kulcs kell: a ~/.ssh/id_ed25519.pub tartalmát "
+                "add hozzá a GitHubon (Settings → SSH and GPG keys → New SSH key, Authentication Key), "
+                "és a távoli cím legyen git@github.com:… formájú.")
+    if "non-fast-forward" in text or "fetch first" in text or "[rejected]" in text:
+        return ("A GitHubon újabb commit van, mint itt. Előbb Frissítés (pull), utána a Feltöltés – "
+                "felülírás (force push) nincs, így semmi nem vész el.")
+    if "could not resolve host" in text or "connection timed out" in text or "network is unreachable" in text:
+        return "Nincs kapcsolat a GitHubbal (hálózat?)."
+    return ""
