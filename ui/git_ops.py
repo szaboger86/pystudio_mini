@@ -709,10 +709,19 @@ def abort_operation(root: Path) -> tuple[bool, str]:
 
 # Jelszót / felhasználónevet ne kérjen (a program nem tud válaszolni rá, megakadna):
 # SSH-kulccsal vagy elmentett hitelesítéssel működik; különben érthető hibát ad.
+# Új gépen a GitHub gépkulcsát az első kapcsolódáskor elfogadja és megjegyzi
+# (accept-new) – egy már ismert, de megváltozott gépkulcsot továbbra is elutasít.
 REMOTE_ENV = {
     "GIT_TERMINAL_PROMPT": "0",
-    "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=15",
+    "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new",
 }
+
+
+def is_auth_error(output: str) -> bool:
+    """A GitHub nem engedte be a gépet (nincs / ismeretlen SSH-kulcs, vagy https-cím jelszóval)."""
+    text = output.lower()
+    return ("permission denied (publickey)" in text or "could not read username" in text
+            or "authentication failed" in text or "password authentication is not supported" in text)
 
 
 def remote_name(root: Path) -> str | None:
@@ -775,11 +784,17 @@ def merge_remote(root: Path, remote_ref: str, branch: str) -> tuple[str, str]:
 def explain_remote_error(output: str) -> str:
     """A git hálózati hibaüzenetéből érthető magyar tanács."""
     text = output.lower()
-    if "permission denied (publickey)" in text or "could not read username" in text \
-            or "authentication failed" in text:
+    if is_auth_error(output):
         return ("A GitHub nem engedte be a gépet. SSH-kulcs kell: a ~/.ssh/id_ed25519.pub tartalmát "
                 "add hozzá a GitHubon (Settings → SSH and GPG keys → New SSH key, Authentication Key), "
-                "és a távoli cím legyen git@github.com:… formájú.")
+                "és a távoli cím legyen git@github.com:… formájú. A „GitHubra tétel / beállítás” "
+                "ablak lépésről lépésre végigvezet (és a címet is átállítja).")
+    if "host key verification failed" in text or "remote host identification has changed" in text:
+        return ("Az SSH nem ismerte fel a GitHub gépkulcsát (~/.ssh/known_hosts). Ha a GitHub "
+                "valóban kulcsot cserélt: ssh-keygen -R github.com, utána újra.")
+    if "repository not found" in text:
+        return ("A GitHubon nincs ilyen tároló (vagy ez a kulcs nem fér hozzá). Ellenőrizd a címet: "
+                "Git panel → GitHub-beállítás.")
     if "non-fast-forward" in text or "fetch first" in text or "[rejected]" in text:
         return ("A GitHubon újabb commit van, mint itt. Előbb Frissítés (pull), utána a Feltöltés – "
                 "felülírás (force push) nincs, így semmi nem vész el.")
