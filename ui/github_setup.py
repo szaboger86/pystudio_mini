@@ -5,16 +5,19 @@
 GitHubra tétel – varázsló a Git panelről: ha a projektnek még nincs távoli tárolója,
 ha a címe nem SSH-s (https://…), vagy ha a GitHub nem engedte be a gépet.
 
+Valódi QWizard (a csomagkészítő varázslóhoz hasonlóan): a lapok QWizardPage-ek, a
+Tovább gomb csak akkor aktív, ha a lépés sikerült (isComplete), siker után magától lép.
+
     ┌ GitHubra tétel – Build-GUI ──────────────────────────────────────────┐
-    │ ✔ SSH-kulcs ── ✔ Belépés ── ③ Tároló ── ④ Feltöltés                  │
-    │ ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░  2 / 4 lépés kész                   │
-    │                                                                      │
-    │ Tároló a GitHubon            (egyszerre egy oldal – lépésenként)     │
-    │ szaboger86 / [Build-GUI]  ☑ privát                                   │
-    │ ┏ 👉 Nézd meg a böngészőt! … Create repository … ┓  (várakozáskor)   │
-    │                                                                      │
-    │ ▒▒▒▒▒▒ Várakozás a böngészőre… 0:12 / 5:00      (háttérmunka alatt)  │
-    │ [◀ Vissza]                               [Mégse]  [Tovább ▶]         │
+    │ Tároló a GitHubon                                                    │
+    │ Ha még nincs, a böngészőben hozod létre …                            │
+    │ ┌────────────┐                                                       │
+    │ │✔ SSH-kulcs │  szaboger86 / [Build-GUI]  ☑ privát                   │
+    │ │✔ Belépés   │  ┏ 👉 Nézd meg a böngészőt! … Create repository … ┓   │
+    │ │③ Tároló    │                                                       │
+    │ │④ Feltöltés │  ▒▒▒▒▒▒ Várakozás a böngészőre… 0:12 / 5:00           │
+    │ │2 / 4 kész  │                                                       │
+    │ └────────────┘  [◀ Vissza]               [Mégse]  [Tovább ▶]         │
     └──────────────────────────────────────────────────────────────────────┘
 
 A lépéseket a program ellenőrzi, és ha egy sikerül, magától továbblép:
@@ -45,7 +48,6 @@ from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
-    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -55,9 +57,10 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
+    QWizard,
+    QWizardPage,
 )
 
 from ui import git_ops
@@ -190,24 +193,27 @@ def _rgba(key: str, alpha: int) -> str:
 
 
 class StepHeader(QWidget):
-    """✔ SSH-kulcs ── ✔ Belépés ── ③ Tároló ── ④ Feltöltés – a mostani lépés kiemelve."""
+    """Oldalsáv: ✔ SSH-kulcs / ✔ Belépés / ③ Tároló / ④ Feltöltés – a mostani lépés kiemelve."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(8)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(8, 8, 8, 8)
+        column.setSpacing(10)
         self.labels: list[QLabel] = []
-        for i in range(len(STEP_TITLES)):
-            if i:
-                sep = QLabel("──")
-                sep.setStyleSheet(f"color: {color('placeholder').name()};")
-                row.addWidget(sep)
+        for _ in STEP_TITLES:
             label = QLabel()
             label.setTextFormat(Qt.TextFormat.RichText)
             self.labels.append(label)
-            row.addWidget(label)
-        row.addStretch(1)
+            column.addWidget(label)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, len(STEP_TITLES))
+        self.progress.setFormat("%v / %m lépés kész")
+        self.progress.setMaximumHeight(16)
+        column.addSpacing(8)
+        column.addWidget(self.progress)
+        column.addStretch(1)
+        self.setMinimumWidth(150)
 
     def set_state(self, current: int, done: list[bool], failed: set[int]) -> None:
         accent, dim, error = (color(k).name() for k in ("menu-header", "placeholder", "diag-error"))
@@ -216,9 +222,57 @@ class StepHeader(QWidget):
             text = f"{mark} {STEP_TITLES[i]}"
             tint = error if i in failed and not done[i] else accent if (done[i] or i == current) else dim
             label.setText(f"<span style='color:{tint}'>{f'<b>{text}</b>' if i == current else text}</span>")
+        self.progress.setValue(sum(done))
 
 
-class GitHubSetupDialog(QDialog):
+class SetupPage(QWizardPage):
+    """Egy lap: a tartalmát a GitHubSetupDialog tölti, a Tovább-feltételt is ő dönti el."""
+
+    def __init__(self, wizard: GitHubSetupDialog, page_id: int, title: str, intro: str) -> None:
+        super().__init__(wizard)
+        self.wiz = wizard
+        self.page_id = page_id
+        self.setTitle(title)
+        if intro:
+            self.setSubTitle(intro)
+        self.box = QVBoxLayout(self)
+        self.box.setContentsMargins(0, 8, 0, 0)
+        self.box.setSpacing(8)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.TextFormat.RichText)
+        self.status.setOpenExternalLinks(False)
+        self.box.addWidget(self.status)
+        # Háttérmunka jelzője (a lap alján)
+        self.busy_bar = QProgressBar()
+        self.busy_bar.setRange(0, 0)  # ide-oda futó csík: dolgozik / vár
+        self.busy_bar.setTextVisible(False)
+        self.busy_bar.setMaximumSize(140, 12)
+        self.busy_label = QLabel()
+        busy_row = QHBoxLayout()
+        busy_row.setContentsMargins(0, 0, 0, 0)
+        busy_row.addWidget(self.busy_bar)
+        busy_row.addWidget(self.busy_label, 1)
+        self.busy_widget = QWidget()
+        self.busy_widget.setLayout(busy_row)
+        self.busy_widget.hide()
+
+    def finish_layout(self) -> None:
+        """A lap végére: rugalmas hely, majd a háttérmunka jelzője."""
+        self.box.addStretch(1)
+        self.box.addWidget(self.busy_widget)
+
+    def initializePage(self) -> None:
+        self.wiz.page_shown(self.page_id)
+
+    def isComplete(self) -> bool:
+        return self.wiz.page_complete(self.page_id)
+
+    def validatePage(self) -> bool:
+        return self.wiz.page_leave(self.page_id)
+
+
+class GitHubSetupDialog(QWizard):
     """Eredmény: self.changed – True, ha a távoli cím beállt (és feltöltés / letöltés futott)."""
 
     def __init__(self, parent: QWidget | None, root: Path) -> None:
@@ -233,33 +287,32 @@ class GitHubSetupDialog(QDialog):
         self.failed: set[int] = set()
         self._job: QProcess | None = None
         self._busy_text: str | None = None
+        self._key_started = False
         self._polls = 0
         self._wait_started = 0.0
         self._remote = git_ops.remote_name(root)
         self._old_url = git_ops.remote_url(root, self._remote) if self._remote else ""
         known = parse_github_url(self._old_url) if self._old_url else None
 
+        self.setObjectName("githubSetupWizard")
         self.setWindowTitle(f"GitHubra tétel – {root.name}")
-        self.resize(660, 520)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 12)
-        layout.setSpacing(8)
+        self.setWizardStyle(QWizard.WizardStyle.ModernStyle)
+        self.setOption(QWizard.WizardOption.NoBackButtonOnLastPage, True)
+        self.setOption(QWizard.WizardOption.NoCancelButtonOnLastPage, True)
+        self.setButtonText(QWizard.WizardButton.NextButton, "Tovább ▶")
+        self.setButtonText(QWizard.WizardButton.BackButton, "◀ Vissza")
+        self.setButtonText(QWizard.WizardButton.CancelButton, "Mégse")
+        self.setButtonText(QWizard.WizardButton.FinishButton, "Bezárás")
+        self.resize(760, 560)
 
-        # --- lépéssáv + összesített folyamatjelző
+        # --- oldalsáv: lépések + összesített folyamatjelző
         self.header = StepHeader()
-        layout.addWidget(self.header)
-        self.progress = QProgressBar()
-        self.progress.setRange(0, len(STEP_TITLES))
-        self.progress.setFormat("%v / %m lépés kész")
-        self.progress.setMaximumHeight(16)
-        layout.addWidget(self.progress)
-
-        self.stack = QStackedWidget()
-        layout.addWidget(self.stack, 1)
+        self.setSideWidget(self.header)
+        self.pages: list[SetupPage] = []
 
         # --- 1. SSH-kulcs
         box, self.key_status = self._page(
-            "SSH-kulcs ezen a gépen",
+            KEY, "SSH-kulcs ezen a gépen",
             "A gép egy SSH-kulccsal lép be a GitHubra – jelszó és token nem kell. Gépenként "
             "egyszer kell, utána minden projekt ezt használja.",
         )
@@ -267,11 +320,10 @@ class GitHubSetupDialog(QDialog):
         self.create_key_button.setToolTip("ssh-keygen -t ed25519 → ~/.ssh/id_ed25519 (jelmondat nélkül)")
         self.create_key_button.clicked.connect(self._create_key)
         box.addLayout(self._row(self.create_key_button))
-        box.addStretch(1)
 
         # --- 2. Belépés
         box, self.auth_status = self._page(
-            "Beenged-e a GitHub",
+            AUTH, "Beenged-e a GitHub",
             "A GitHubnak ismernie kell ennek a gépnek a nyilvános kulcsát "
             "(GitHub → Settings → SSH and GPG keys).",
         )
@@ -288,11 +340,10 @@ class GitHubSetupDialog(QDialog):
         self.auth_retry_button = QPushButton("Újra ellenőrzés")
         self.auth_retry_button.clicked.connect(self._check_github)
         box.addLayout(self._row(self.copy_key_button, self.key_page_button, self.auth_retry_button))
-        box.addStretch(1)
 
         # --- 3. Tároló
         box, self.repo_status = self._page(
-            "Tároló a GitHubon",
+            REPO, "Tároló a GitHubon",
             "Ha még nincs, a böngészőben hozod létre: a program kitöltve nyitja meg az oldalt, "
             "és figyeli, mikor készül el.",
         )
@@ -339,11 +390,10 @@ class GitHubSetupDialog(QDialog):
         banner.addLayout(self._row(self.reopen_button))
         self.wait_banner.hide()
         box.addWidget(self.wait_banner)
-        box.addStretch(1)
 
         # --- 4. Összekötés és feltöltés
         box, self.push_status = self._page(
-            "Összekötés és feltöltés",
+            PUSH, "Összekötés és feltöltés",
             "A kipipált ágak kerülnek fel (a commitjaik – a nem commitolt változások nem). "
             "Felülírás (force push) nincs.",
         )
@@ -358,40 +408,12 @@ class GitHubSetupDialog(QDialog):
             self.branch_list.addItem(item)
         self.branch_list.itemChanged.connect(lambda _item: self._update_nav())
         box.addWidget(self.branch_list)
-        box.addStretch(1)
 
         # --- kész
-        box, self.done_status = self._page("Kész", "")
-        box.addStretch(1)
+        box, self.done_status = self._page(DONE, "Kész", "")
 
-        # --- háttérmunka jelzője + navigáció
-        busy_row = QHBoxLayout()
-        self.busy_bar = QProgressBar()
-        self.busy_bar.setRange(0, 0)  # ide-oda futó csík: dolgozik / vár
-        self.busy_bar.setTextVisible(False)
-        self.busy_bar.setMaximumSize(140, 12)
-        self.busy_label = QLabel()
-        busy_row.addWidget(self.busy_bar)
-        busy_row.addWidget(self.busy_label, 1)
-        self.busy_widget = QWidget()
-        self.busy_widget.setLayout(busy_row)
-        busy_row.setContentsMargins(0, 0, 0, 0)
-        self.busy_widget.hide()
-        layout.addWidget(self.busy_widget)
-
-        nav = QHBoxLayout()
-        self.back_button = QPushButton("◀ Vissza")
-        self.back_button.clicked.connect(lambda: self._go(self.stack.currentIndex() - 1))
-        self.cancel_button = QPushButton("Mégse")
-        self.cancel_button.clicked.connect(self.reject)
-        self.next_button = QPushButton("Tovább ▶")
-        self.next_button.setDefault(True)
-        self.next_button.clicked.connect(self._next)
-        nav.addWidget(self.back_button)
-        nav.addStretch(1)
-        nav.addWidget(self.cancel_button)
-        nav.addWidget(self.next_button)
-        layout.addLayout(nav)
+        for page in self.pages:
+            page.finish_layout()
 
         self._poll = QTimer(self)
         self._poll.setInterval(POLL_MS)
@@ -401,34 +423,16 @@ class GitHubSetupDialog(QDialog):
         self._clock.timeout.connect(self._refresh_busy)
         self.finished.connect(self._stop)
 
-        self._go(KEY)
-        self._check_key()
+        self.currentIdChanged.connect(lambda _id: self._update_nav())
+        self.setStartId(KEY)
 
     # ------------------------------------------------------------ felület
 
-    def _page(self, title: str, intro: str) -> tuple[QVBoxLayout, QLabel]:
-        page = QWidget()
-        box = QVBoxLayout(page)
-        box.setContentsMargins(0, 8, 0, 0)
-        box.setSpacing(8)
-        head = QLabel(title)
-        font = head.font()
-        font.setPointSizeF(font.pointSizeF() * 1.3)
-        font.setBold(True)
-        head.setFont(font)
-        box.addWidget(head)
-        if intro:
-            text = QLabel(intro)
-            text.setWordWrap(True)
-            text.setObjectName("settingsDescriptionLabel")
-            box.addWidget(text)
-        status = QLabel()
-        status.setWordWrap(True)
-        status.setTextFormat(Qt.TextFormat.RichText)
-        status.setOpenExternalLinks(False)
-        box.addWidget(status)
-        self.stack.addWidget(page)
-        return box, status
+    def _page(self, page_id: int, title: str, intro: str) -> tuple[QVBoxLayout, QLabel]:
+        page = SetupPage(self, page_id, title, intro)
+        self.setPage(page_id, page)
+        self.pages.append(page)
+        return page.box, page.status
 
     @staticmethod
     def _row(*buttons: QPushButton) -> QHBoxLayout:
@@ -451,53 +455,63 @@ class GitHubSetupDialog(QDialog):
         prefix = f"<b style='color:{color(key).name()}'>{mark}</b>&nbsp; " if mark else ""
         label.setText(prefix + html)
 
-    def _go(self, page: int) -> None:
-        page = max(KEY, min(DONE, page))
-        self.stack.setCurrentIndex(page)
-        if page == PUSH:
+    # ---- a QWizard-lapok visszahívásai (SetupPage)
+
+    def page_shown(self, page: int) -> None:
+        """A lap megjelent (Tovább / indulás): a lépés ellenőrzése magától indul, ha még nincs kész."""
+        if page == KEY:
+            if not self._key_started:  # visszalépéskor ne ugorjon újra előre
+                self._key_started = True
+                self._check_key()
+        elif page == AUTH and not self.step_ok[AUTH]:
+            self._check_github()
+        elif page == REPO and not self.step_ok[REPO]:
+            self._check_repo()
+        elif page == PUSH:
             self._prepare_push()
         self._update_nav()
 
-    def _next(self) -> None:
-        page = self.stack.currentIndex()
-        if self.finished_ok:
-            self.accept()
-        elif page == PUSH:
+    def page_complete(self, page: int) -> bool:
+        """Tovább-gomb: csak sikeres lépés után, háttérmunka közben nem."""
+        if self._busy_text is not None:
+            return False
+        if page == DONE:
+            return True
+        if page == PUSH:
+            return self.finished_ok or self._push_ready()
+        return self.step_ok[page]
+
+    def page_leave(self, page: int) -> bool:
+        """Tovább kattintás: a feltöltés lapon ez indítja a feltöltést (háttérben), és csak
+        a sikere után lép tovább (a _connect befejezése hívja a next()-et)."""
+        if page == PUSH and not self.finished_ok:
             self._connect()
-        elif self.step_ok[page]:
-            self._go(page + 1)
-            # A következő lépés ellenőrzése magától indul, ha még nincs kész
-            if page + 1 == AUTH and not self.step_ok[AUTH]:
-                self._check_github()
-            elif page + 1 == REPO and not self.step_ok[REPO]:
-                self._check_repo()
+            return False
+        return True
 
     def _advance_later(self, step: int) -> None:
         """Siker után kis késleltetéssel tovább – ha a felhasználó közben nem lépett máshova."""
         def advance():
-            if self.stack.currentIndex() == step and self.step_ok[step] and self._job is None:
-                self._next()
+            if self.currentId() == step and self.step_ok[step] and self._job is None:
+                self.next()
         QTimer.singleShot(ADVANCE_DELAY_MS, advance)
 
     def _update_nav(self) -> None:
-        page = self.stack.currentIndex()
+        page = self.currentId()
         busy = self._busy_text is not None
         self.header.set_state(min(page, PUSH), self.step_ok, self.failed)
-        self.progress.setValue(sum(self.step_ok))
-        self.back_button.setEnabled(KEY < page < DONE and not busy)
-        self.back_button.setVisible(page < DONE)
-        self.cancel_button.setVisible(not self.finished_ok)
-        if self.finished_ok:
-            self.next_button.setText("Bezárás")
-            self.next_button.setEnabled(True)
-        elif page == PUSH:
-            self.next_button.setText(
-                "⇣ Összekötés és letöltés" if self.repo_state == "content" else "⇡ Összekötés és feltöltés"
+        current = self.currentPage()
+        if isinstance(current, SetupPage):
+            current.completeChanged.emit()
+        if page == PUSH and isinstance(current, SetupPage):
+            current.setButtonText(
+                QWizard.WizardButton.NextButton,
+                "⇣ Összekötés és letöltés" if self.repo_state == "content" else "⇡ Összekötés és feltöltés",
             )
-            self.next_button.setEnabled(self._push_ready() and not busy)
-        else:
-            self.next_button.setText("Tovább ▶")
-            self.next_button.setEnabled(self.step_ok[page] and not busy)
+        # A QWizard a completeChanged-re újraállítja a gombokat, ezért ezek utána jönnek
+        back = self.button(QWizard.WizardButton.BackButton)
+        if back is not None:
+            back.setEnabled(page > KEY and not busy)
         for button in (self.create_key_button, self.auth_retry_button, self.repo_check_button,
                        self.create_repo_button, self.reopen_button):
             button.setEnabled(not busy)
@@ -520,10 +534,12 @@ class GitHubSetupDialog(QDialog):
             text = (f"Várakozás: a böngészőben a <b>Create repository</b> gombra… "
                     f"{elapsed // 60}:{elapsed % 60:02d} / {limit // 60}:{limit % 60:02d}")
         else:
-            self.busy_widget.hide()
+            for page in self.pages:
+                page.busy_widget.hide()
             return
-        self.busy_label.setText(text)
-        self.busy_widget.show()
+        for page in self.pages:
+            page.busy_label.setText(text)
+            page.busy_widget.show()
 
     # ------------------------------------------------------------ 1. kulcs
 
@@ -789,7 +805,7 @@ class GitHubSetupDialog(QDialog):
                            f"Másik gépen: <code>git clone {url}</code>, vagy a meglévő mappában "
                            "ugyanez a varázsló köti össze.")
             self._say(self.done_status, "ok", summary)
-            self._go(DONE)
+            self.next()
 
         self._say(self.push_status, "busy", "Letöltés…" if fetch_only else f"Feltöltés: {', '.join(branches)}…")
         if fetch_only:

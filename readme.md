@@ -336,9 +336,10 @@ folyamat jön. Semmit nem ír felül.
 
 ### open_github_setup
 ⇡ GitHubra tétel… / 🔑 SSH-ra állítás… (és a belépési hibaablak „Beállítás lépésről lépésre…”
-gombja): a `GitHubSetupDialog` (ui/github_setup.py) – varázsló: fent lépéssáv (✔ / ① …) és
-összesített folyamatjelző, egyszerre egy oldal (Vissza / Tovább), alul ide-oda futó csík, amíg a
-háttérben dolgozik vagy a böngészőre vár (eltelt idővel). Sikeres lépés után magától továbblép;
+gombja): a `GitHubSetupDialog` (ui/github_setup.py) – valódi `QWizard` (lapok: `QWizardPage`,
+a Tovább gomb az `isComplete()`-tel csak sikeres lépés után aktív): bal oldalt lépéssáv
+(✔ / ① …) és összesített folyamatjelző, egyszerre egy oldal (Vissza / Tovább), alul ide-oda futó
+csík, amíg a háttérben dolgozik vagy a böngészőre vár (eltelt idővel). Sikeres lépés után magától továbblép;
 a tároló létrejöttekor a tálcán jelez és előre hozza az ablakot. Négy ellenőrzött lépés:
 1. SSH-kulcs: `~/.ssh/id_ed25519|id_ecdsa|id_rsa`; ha nincs, `ssh-keygen -t ed25519 -N ""`
    (meglévőt soha nem ír felül).
