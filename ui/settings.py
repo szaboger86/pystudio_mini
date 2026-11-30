@@ -858,7 +858,8 @@ class SettingsDialog(QDialog):
             self._create_description_label(
                 "A bejelentkezés SSH-kulccsal megy (jelszót a program nem kér): a ~/.ssh/id_ed25519.pub "
                 "tartalmát add hozzá a GitHubon – Settings → SSH and GPG keys → New SSH key "
-                "(Authentication Key) –, és a távoli cím legyen git@github.com:felhasznalo/repo.git."
+                "(Authentication Key) –, és a távoli cím legyen git@github.com:felhasznalo/repo.git. "
+                "A Git panel „GitHubra tétel…” gombja ezt lépésről lépésre végigvezeti."
             )
         )
 
