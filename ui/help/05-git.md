@@ -27,9 +27,22 @@ egyenként, összehasonlítással. A fejlécben **⇣ Letöltés**.
 
 ## GitHub
 
-Ha a projektnek van távoli tárolója: **⇣ Letöltés** (fetch – csak megnézi),
-**⇣ Frissítés** (pull – a helyi ág előrelép), **⇡ Feltöltés** (push – előtte
-rákérdez; felülírás nincs). Bejelentkezés SSH-kulccsal (`git@github.com:…`).
+Ha a projektnek van távoli tárolója, a fő gomb a **⇅ Szinkronizálás**: a projekt
+**minden ágát** egyszerre hozza egyformára a GitHubbal – nem kell áganként feltölteni.
+
+- ami a GitHubon újabb (pl. a másik gépen dolgoztál), lejön – minden ágon;
+- ami csak a GitHubon van (új ág), annak létrejön a helyi párja;
+- ami itt újabb (vagy még nincs fent), egyszerre felmegy (a `mentes/…` mentő ágak nem);
+- ha egy ág mindkét gépen változott: a jelenlegi ágon rákérdez és beolvasztja, a többin
+  magától összefésüli, ha nincs ütközés (ütközésnél szól: állj rá arra az ágra).
+
+Felülírás (force push) nincs. A gomb felirata mutatja, mi vár: `↓3` lejönne, `↑2`
+felmenne; ha a GitHubon újabb van, félkövér. Projekt megnyitásakor a program csendben
+ránéz a GitHubra, így a másik gépen végzett munka rögtön látszik.
+
+A **▾** menüben áganként: *Letöltés* (csak megnézi), *Frissítés* és *Feltöltés* (csak a
+jelenlegi ág). **↗ GitHub**: a tároló oldala a böngészőben. Bejelentkezés SSH-kulccsal
+(`git@github.com:…`).
 
 Ha a projekt még nincs fent: **⇡ GitHubra tétel…** (ha a cím `https://…`:
 **🔑 SSH-ra állítás…**). Varázsló: fent látszik, hol tartasz (✔ kész, ① … hátravan), és
