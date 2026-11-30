@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
 
 from ui import ai, git_ops, github_setup
 from ui.commit_view import ChangesDialog, commit_content
+from ui.desktop import open_url
 from ui.git import is_valid_branch_name, local_branches
 from ui.merge_dialog import MergeDialog
 from ui.settings import remote_mode
@@ -208,8 +209,13 @@ class GitPanel(QWidget):
         # Nincs még távoli tároló / nem SSH-s a cím: lépésenkénti ablak (ui/github_setup.py)
         self.setup_button = QPushButton("⇡ GitHubra tétel…")
         self.setup_button.clicked.connect(self.open_github_setup)
-        for button in (self.fetch_button, self.pull_button, self.push_button, self.setup_button):
+        # A GitHub-oldal megnyitása a böngészőben (a projekt tárolója, ha van; különben a github.com)
+        self.open_button = QPushButton("↗ GitHub megnyitása")
+        self.open_button.clicked.connect(self.open_github_page)
+        for button in (self.fetch_button, self.pull_button, self.push_button, self.setup_button,
+                       self.open_button):
             button.setObjectName("gitRemoteButton")
+            # A „GitHubra tétel” gomb keskenyebb, hogy elférjen mellette a megnyitás gomb
             remote_buttons.addWidget(button, 1)
         remote_layout.addLayout(remote_buttons)
         self.remote_box.hide()
@@ -359,6 +365,12 @@ class GitPanel(QWidget):
         for button in (self.fetch_button, self.pull_button, self.push_button):
             button.setVisible(remote is not None)
         self.setup_button.setVisible(needs_setup)
+        self.open_button.setVisible(True)
+        page = github_setup.parse_github_url(url) if url else None
+        self.open_button.setToolTip(
+            f"Megnyitja a böngészőben: https://github.com/{page[0]}/{page[1]}" if page
+            else "Megnyitja a github.com oldalt a böngészőben"
+        )
         self.setup_button.setEnabled(mode == "on" and not busy)
         if remote is None:
             self.setup_button.setText("⇡ GitHubra tétel…")
@@ -459,6 +471,13 @@ class GitPanel(QWidget):
         box.exec()
         if setup is not None and box.clickedButton() is setup:
             self.open_github_setup()
+
+    def open_github_page(self) -> None:
+        """A projekt GitHub-oldala a böngészőben (ha nincs ilyen tároló: github.com)."""
+        remote = git_ops.remote_name(self.root) if self.root else None
+        url = git_ops.remote_url(self.root, remote) if remote else ""
+        page = github_setup.parse_github_url(url) if url else None
+        open_url(f"https://github.com/{page[0]}/{page[1]}" if page else "https://github.com")
 
     def open_github_setup(self) -> None:
         """GitHubra tétel / SSH-beállítás ablak (ui/github_setup.py)."""
