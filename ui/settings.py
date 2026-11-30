@@ -93,6 +93,15 @@ DIFF_LAYOUTS = {
 }
 DEFAULT_DIFF_LAYOUT = "side"
 
+# Állapotsor: GitHub-művelet közben (ui/progress_widgets.py)
+PROGRESS_STYLES = {
+    "classic": ("Hagyományos csík (alapértelmezett)",
+                "Kitöltődik, ahogy a git halad (pl. feltöltés 45%); amíg nincs százalék, ide-oda fut."),
+    "knightrider": ("Knight Rider fénycsík",
+                    "Kék fénypont fut oda-vissza, halványuló csóvával; a százalék a felirat mellett."),
+}
+DEFAULT_PROGRESS_STYLE = "classic"
+
 
 def app_settings() -> QSettings:
     return QSettings(APP_ID, APP_ID)
@@ -130,6 +139,11 @@ def remote_mode() -> str:
 def branch_switch_mode() -> str:
     mode = app_settings().value("git/switch_mode", DEFAULT_SWITCH_MODE)
     return mode if mode in SWITCH_MODES else DEFAULT_SWITCH_MODE
+
+
+def progress_style() -> str:
+    value = str(app_settings().value("appearance/progress_style", DEFAULT_PROGRESS_STYLE))
+    return value if value in PROGRESS_STYLES else DEFAULT_PROGRESS_STYLE
 
 
 def diff_layout() -> str:
@@ -511,6 +525,23 @@ class SettingsDialog(QDialog):
         )
 
     def _build_appearance_git(self, page: QWidget, layout: QVBoxLayout) -> None:
+        layout.addWidget(self._create_section_title("GitHub-folyamatjelző"))
+        layout.addWidget(
+            self._create_description_label(
+                "Az állapotsoron, amíg egy GitHub-művelet fut (Szinkronizálás, Feltöltés, "
+                "Letöltés…). A következő műveletnél érvényes."
+            )
+        )
+        radios = self._radio_group(
+            page, PROGRESS_STYLES, progress_style(),
+            lambda key: self._set("appearance/progress_style", key, appearance=False),
+        )
+        for radio, (_label, hint) in zip(radios, PROGRESS_STYLES.values(), strict=True):
+            layout.addWidget(radio)
+            note = self._create_description_label(hint)
+            note.setContentsMargins(26, 0, 0, 4)
+            layout.addWidget(note)
+
         layout.addWidget(self._create_section_title("Commit megtekintése – fülek"))
         layout.addWidget(
             self._create_description_label(
