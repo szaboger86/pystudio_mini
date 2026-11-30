@@ -78,6 +78,7 @@ from ui.legend_dialog import show_legend
 from ui.linter import ruff_command, ruff_fix_and_format
 from ui.preview import PreviewPanel, preview_kind
 from ui.problems import ProblemsPanel
+from ui.progress_widgets import ClassicProgress, KnightRiderBar
 from ui.project_tree import ProjectTreeWidget
 from ui.search_panel import SearchPanel
 from ui.settings import (
@@ -86,6 +87,7 @@ from ui.settings import (
     app_settings,
     branch_switch_mode,
     external_terminal,
+    progress_style,
     remote_mode,
     run_mode,
     toolbar_style,
@@ -360,6 +362,8 @@ class MiniIDE(QMainWindow):
         self.git_panel.after_change = self._after_git_panel_change
         self.git_panel.open_file = self.open_file
         self.git_panel.flash = self._flash
+        self.git_panel.remote_busy = self._show_remote_busy
+        self.git_panel.remote_progress = self._show_remote_progress
         self.git_panel.resolve_conflicts = self.resolve_conflicts
         self.git_panel.ai_review = self.run_ai_review
         self.git_panel.current_file = self._current_rel_file
@@ -908,7 +912,22 @@ class MiniIDE(QMainWindow):
         self._message_timer = QTimer(self)
         self._message_timer.setSingleShot(True)
         self._message_timer.timeout.connect(self.message_label.clear)
+        # GitHub-művelet folyamatban (szinkronizálás, feltöltés…): ide-oda futó csík + felirat
+        self.remote_busy_box = QWidget()
+        busy_layout = QHBoxLayout(self.remote_busy_box)
+        busy_layout.setContentsMargins(6, 0, 6, 0)
+        busy_layout.setSpacing(6)
+        # Két változat (Beállítások → Megjelenés → Git nézet), a művelet elején választ
+        self.remote_busy_bars = {"classic": ClassicProgress(), "knightrider": KnightRiderBar()}
+        self.remote_busy_label = QLabel()
+        self._remote_busy_text = ""
+        for widget in self.remote_busy_bars.values():
+            widget.hide()
+            busy_layout.addWidget(widget)
+        busy_layout.addWidget(self.remote_busy_label)
+        self.remote_busy_box.hide()
         bar.addWidget(self.git_button)
+        bar.addWidget(self.remote_busy_box)
         bar.addWidget(self.message_label, 1)
         self._on_git_info(None)
 
@@ -952,6 +971,24 @@ class MiniIDE(QMainWindow):
         self._refresh_interpreter_status()
         self._update_cursor_label()
         self._apply_icons()  # a git gomb ikonja (az eszköztár előbb épült fel)
+
+    def _show_remote_busy(self, text: str | None):
+        """A Git panel hálózati művelete (ui/git_panel.py: _run_remote) – amíg fut, látszik."""
+        if text:
+            self._remote_busy_text = f"GitHub: {text}"
+            self.remote_busy_label.setText(self._remote_busy_text)
+            chosen = progress_style()
+            for key, widget in self.remote_busy_bars.items():
+                widget.set_percent(None)
+                widget.setVisible(key == chosen)
+        self.remote_busy_box.setVisible(bool(text))
+
+    def _show_remote_progress(self, phase: str, percent: int, main: bool):
+        """A git --progress százaléka: a felirat minden szakaszt mutat, a csík a főt."""
+        self.remote_busy_label.setText(f"{self._remote_busy_text}  {phase} {percent}%")
+        if main:
+            for widget in self.remote_busy_bars.values():
+                widget.set_percent(percent)
 
     def _flash(self, text: str, timeout_ms: int = 4000):
         """Átmeneti üzenet az állapotsoron (a git gomb mellett, azt nem takarja el)."""
