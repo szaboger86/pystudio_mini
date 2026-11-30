@@ -733,6 +733,40 @@ REMOTE_ENV = {
 }
 
 
+# Folyamatjelzés: a git --progress sorai (pl. „Writing objects:  45% (9/20)”).
+# A csík csak a fő szakaszt méri (fel: Writing, le: Receiving); a felirat mindet mutatja.
+PROGRESS_PHASES = {
+    "Enumerating objects": "számolás",
+    "Counting objects": "számolás",
+    "Compressing objects": "tömörítés",
+    "Writing objects": "feltöltés",
+    "Receiving objects": "letöltés",
+    "Resolving deltas": "feldolgozás",
+}
+MAIN_PHASES = ("Writing objects", "Receiving objects")
+_PROGRESS_RE = re.compile(r"^(?:remote: )?([A-Za-z ]+?):\s+(\d{1,3})%")
+
+
+def parse_progress(text: str) -> tuple[str, int, bool] | None:
+    """A kimenet utolsó folyamatsora: (magyar szakasznév, százalék, fő szakasz-e)."""
+    for line in reversed(re.split(r"[\r\n]+", text)):
+        match = _PROGRESS_RE.match(line.strip())
+        if match and match.group(1) in PROGRESS_PHASES:
+            phase = match.group(1)
+            return PROGRESS_PHASES[phase], min(100, int(match.group(2))), phase in MAIN_PHASES
+    return None
+
+
+def strip_progress(text: str) -> str:
+    """A kimenet a folyamatsorok nélkül – a hibaüzenetekbe csak a lényeg kerüljön."""
+    lines = []
+    for line in re.split(r"[\r\n]+", text):
+        match = _PROGRESS_RE.match(line.strip())
+        if not (match and match.group(1) in PROGRESS_PHASES):
+            lines.append(line)
+    return "\n".join(lines).strip()
+
+
 def is_auth_error(output: str) -> bool:
     """A GitHub nem engedte be a gépet (nincs / ismeretlen SSH-kulcs, vagy https-cím jelszóval)."""
     text = output.lower()
@@ -774,6 +808,28 @@ def ahead_behind(root: Path, local: str, remote_ref: str) -> tuple[int, int] | N
 
 def has_upstream(root: Path, branch: str) -> bool:
     return run_git(root, "rev-parse", "--abbrev-ref", f"{branch}@{{upstream}}")[0]
+
+
+# ------------------------------------------------------------------ ág törlése
+#
+# Ágmenü → Ág törlése…: helyi ág(ak), kérésre a GitHubon lévő párjuk is.
+# A jelenlegi ág nem törölhető (a git sem engedi) – előbb át kell váltani.
+
+
+def lost_commits(root: Path, branch: str, keep_refs: list[str]) -> int | None:
+    """Hány commit érhető el CSAK erről az ágról – vagyis a keep_refs (a megmaradó helyi
+    és távoli ágak) egyikéből sem. Ennyi veszne el a törléssel; None, ha nem számolható."""
+    ok, out = run_git(root, "rev-list", "--count", f"refs/heads/{branch}", "--not", *keep_refs)
+    try:
+        return int(out) if ok else None
+    except ValueError:
+        return None
+
+
+def delete_local_branch(root: Path, branch: str) -> tuple[bool, str]:
+    """Helyi ág törlése. -D: a figyelmeztetést (nem beolvasztott commitok) már a felület
+    megadta, és a felhasználó megerősítette."""
+    return run_git(root, "branch", "-D", branch)
 
 
 # ------------------------------------------------------------------ szinkronizálás

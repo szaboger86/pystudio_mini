@@ -71,6 +71,10 @@ class GitPanel(QWidget):
         self.after_change: Callable[[str], None] = lambda _msg: None
         self.open_file: Callable[[Path], None] = lambda _p: None
         self.flash: Callable[[str], None] = lambda _msg: None
+        # Hálózati művelet (GitHub) fut: szöveg; véget ért: None – a főablak állapotsorára
+        self.remote_busy: Callable[[str | None], None] = lambda _text: None
+        # Haladás a git --progress kimenetéből: (szakasz, százalék, fő szakasz-e)
+        self.remote_progress: Callable[[str, int, bool], None] = lambda _p, _v, _m: None
         self.resolve_conflicts: Callable[[list[str]], None] = lambda _files: None
         # ✨ Ellenőrzés: a főablak a jobb oldali AI-panelen futtatja (cím, prompt)
         self.ai_review: Callable[[str, str, str], None] = lambda _title, _prompt, _question: None
@@ -201,8 +205,10 @@ class GitPanel(QWidget):
         remote_buttons = QHBoxLayout()
         remote_buttons.setSpacing(4)
         # Fő művelet: ⇅ Szinkronizálás – a projekt MINDEN ága egyszerre (le és fel)
+        # Ha a jelenlegi ág még nincs fent: ugyanez a gomb „⇡ Feltöltés: <ág>” (lásd _refresh_remote)
         self.sync_button = QPushButton("⇅ Szinkronizálás")
-        self.sync_button.clicked.connect(self.do_sync)
+        self._sync_pushes = False
+        self.sync_button.clicked.connect(lambda: self.do_push() if self._sync_pushes else self.do_sync())
         # Haladó, áganként: a ▾ menüben (Letöltés / Frissítés / Feltöltés – csak ez az ág)
         self.fetch_button = QAction("⇣ Letöltés – csak megnézi, mi van a GitHubon", self)
         self.fetch_button.triggered.connect(self.do_fetch)
@@ -435,24 +441,33 @@ class GitPanel(QWidget):
             "Az állapot a legutóbbi Letöltés (fetch) szerinti."
         )
 
-        # ⇅ Szinkronizálás: összesítve, mi menne le / fel (a legutóbbi letöltés szerint)
-        down, up = git_ops.sync_counts(git_ops.sync_plan(root, remote))
-        marks = " ".join(m for m in (f"↓{down}" if down else "", f"↑{up}" if up else "") if m)
-        self.sync_button.setText(f"⇅ Szinkronizálás {marks}".strip())
-        font = self.sync_button.font()
-        font.setBold(bool(down))  # a GitHubon újabb van (pl. a másik gépről) → kiemelve
-        self.sync_button.setFont(font)
-        self.sync_button.setEnabled(mode == "on" and not busy)
-        self.sync_button.setToolTip(
-            "Minden ág egyszerre: ami a GitHubon újabb, lejön; ami itt újabb, felmegy.\n"
-            "Felülírás nincs; ha egy ág mindkét helyen változott, rákérdez.\n"
-            + (f"Legutóbbi letöltés szerint: ↓ {down} lejönne, ↑ {up} felmenne." if (down or up)
-               else "Legutóbbi letöltés szerint minden ág egyezik.")
-            if mode != "disabled" else "Beállítások → Git → GitHub: „Nem használom”"
-        )
-
         current = self.branch
         state = self._remote_state(root, current, remote, on_remote) if current else None
+
+        # ⇅ Szinkronizálás: összesítve, mi menne le / fel (a legutóbbi letöltés szerint).
+        # Ha a jelenlegi ág még nincs fent, ugyanez a gomb: ⇡ Feltöltés: <ág> (csak ez az ág).
+        down, up = git_ops.sync_counts(git_ops.sync_plan(root, remote))
+        self._sync_pushes = current is not None and current not in on_remote
+        font = self.sync_button.font()
+        if self._sync_pushes:
+            self.sync_button.setText(f"⇡ Feltöltés: {current}")
+            font.setBold(False)
+            tip = (f"A(z) {current} ág még nincs fent a GitHubon – a feltöltéssel létrejön "
+                   "(előtte rákérdez).\nFeltöltés után a gomb újra ⇅ Szinkronizálás lesz.")
+        else:
+            marks = " ".join(m for m in (f"↓{down}" if down else "", f"↑{up}" if up else "") if m)
+            self.sync_button.setText(f"⇅ Szinkronizálás {marks}".strip())
+            font.setBold(bool(down))  # a GitHubon újabb van (pl. a másik gépről) → kiemelve
+            tip = (
+                "Minden ág egyszerre: ami a GitHubon újabb, lejön; ami itt újabb, felmegy.\n"
+                "Felülírás nincs; ha egy ág mindkét helyen változott, rákérdez.\n"
+                + (f"Legutóbbi letöltés szerint: ↓ {down} lejönne, ↑ {up} felmenne." if (down or up)
+                   else "Legutóbbi letöltés szerint minden ág egyezik.")
+            )
+        self.sync_button.setFont(font)
+        self.sync_button.setEnabled(mode == "on" and not busy)
+        self.sync_button.setToolTip(tip if mode != "disabled" else "Beállítások → Git → GitHub: „Nem használom”")
+
         active = mode == "on" and not busy and current is not None
         self.fetch_button.setEnabled(mode == "on" and not busy)
         self.pull_button.setEnabled(active and state is not None and state[1] > 0)
@@ -481,13 +496,28 @@ class GitPanel(QWidget):
             env.insert(key, value)
         process.setProcessEnvironment(env)
         process.setProgram("git")
+        if args and args[0] in ("fetch", "push", "pull"):
+            # Nem terminálban a git magától nem ír százalékot – így a folyamatjelző látja
+            args = [args[0], "--progress", *args[1:]]
         process.setArguments(["-C", str(self.root), *args])
         process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        chunks: list[bytes] = []
+
+        def read_output():
+            data = bytes(process.readAllStandardOutput())
+            chunks.append(data)
+            progress = git_ops.parse_progress(data.decode("utf-8", "replace"))
+            if progress:
+                self.remote_progress(*progress)
+
+        process.readyReadStandardOutput.connect(read_output)
 
         def finished(code, _status):
-            output = bytes(process.readAllStandardOutput()).decode("utf-8", "replace").strip()
+            chunks.append(bytes(process.readAllStandardOutput()))
+            output = git_ops.strip_progress(b"".join(chunks).decode("utf-8", "replace"))
             self._remote_job = None
             process.deleteLater()
+            self.remote_busy(None)  # ha a done újabb műveletet indít, az újra bekapcsolja
             done(code == 0, output)
             self.refresh()
 
@@ -497,6 +527,7 @@ class GitPanel(QWidget):
         for button in (self.sync_button, self.fetch_button, self.pull_button, self.push_button,
                        self.setup_button):
             button.setEnabled(False)
+        self.remote_busy(busy_text)
         process.start()
 
     def _remote_failed(self, title: str, output: str) -> None:

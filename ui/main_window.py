@@ -38,6 +38,11 @@ from app_version import APP_NAME
 from ui import ai, explain, fonts, git_ops, local_history, session, view_prefs
 from ui.about_dialog import AboutDialog
 from ui.branch_compare import BranchCompareDialog
+from ui.branch_delete_dialog import (
+    IMPORTANT_BRANCHES,
+    BranchDeleteDialog,
+    DangerMenuItem,
+)
 from ui.branch_grid import BranchGrid
 from ui.branch_switch_dialog import BranchSwitchDialog, NewBranchDialog
 from ui.color_scheme import themed_icon
@@ -73,6 +78,7 @@ from ui.legend_dialog import show_legend
 from ui.linter import ruff_command, ruff_fix_and_format
 from ui.preview import PreviewPanel, preview_kind
 from ui.problems import ProblemsPanel
+from ui.progress_widgets import ClassicProgress, KnightRiderBar
 from ui.project_tree import ProjectTreeWidget
 from ui.search_panel import SearchPanel
 from ui.settings import (
@@ -81,6 +87,7 @@ from ui.settings import (
     app_settings,
     branch_switch_mode,
     external_terminal,
+    progress_style,
     remote_mode,
     run_mode,
     toolbar_style,
@@ -89,7 +96,15 @@ from ui.tabs import ProjectTabWidget
 from ui.templates import EXECUTABLE_SUFFIXES, template_for
 from ui.terminal import find_terminal, launch_in_terminal
 from ui.terminal_widget import TerminalWidget
-from ui.theme import PALETTE, apply_theme, current_stylesheet, is_dark, theme_signals
+from ui.theme import (
+    PALETTE,
+    apply_theme,
+    color,
+    current_stylesheet,
+    is_dark,
+    style_mode,
+    theme_signals,
+)
 
 # Az összes nyitott IDE-ablak (referencia nélkül a Python törölné őket)
 _windows: list["MiniIDE"] = []
@@ -347,6 +362,8 @@ class MiniIDE(QMainWindow):
         self.git_panel.after_change = self._after_git_panel_change
         self.git_panel.open_file = self.open_file
         self.git_panel.flash = self._flash
+        self.git_panel.remote_busy = self._show_remote_busy
+        self.git_panel.remote_progress = self._show_remote_progress
         self.git_panel.resolve_conflicts = self.resolve_conflicts
         self.git_panel.ai_review = self.run_ai_review
         self.git_panel.current_file = self._current_rel_file
@@ -895,7 +912,22 @@ class MiniIDE(QMainWindow):
         self._message_timer = QTimer(self)
         self._message_timer.setSingleShot(True)
         self._message_timer.timeout.connect(self.message_label.clear)
+        # GitHub-művelet folyamatban (szinkronizálás, feltöltés…): ide-oda futó csík + felirat
+        self.remote_busy_box = QWidget()
+        busy_layout = QHBoxLayout(self.remote_busy_box)
+        busy_layout.setContentsMargins(6, 0, 6, 0)
+        busy_layout.setSpacing(6)
+        # Két változat (Beállítások → Megjelenés → Git nézet), a művelet elején választ
+        self.remote_busy_bars = {"classic": ClassicProgress(), "knightrider": KnightRiderBar()}
+        self.remote_busy_label = QLabel()
+        self._remote_busy_text = ""
+        for widget in self.remote_busy_bars.values():
+            widget.hide()
+            busy_layout.addWidget(widget)
+        busy_layout.addWidget(self.remote_busy_label)
+        self.remote_busy_box.hide()
         bar.addWidget(self.git_button)
+        bar.addWidget(self.remote_busy_box)
         bar.addWidget(self.message_label, 1)
         self._on_git_info(None)
 
@@ -939,6 +971,24 @@ class MiniIDE(QMainWindow):
         self._refresh_interpreter_status()
         self._update_cursor_label()
         self._apply_icons()  # a git gomb ikonja (az eszköztár előbb épült fel)
+
+    def _show_remote_busy(self, text: str | None):
+        """A Git panel hálózati művelete (ui/git_panel.py: _run_remote) – amíg fut, látszik."""
+        if text:
+            self._remote_busy_text = f"GitHub: {text}"
+            self.remote_busy_label.setText(self._remote_busy_text)
+            chosen = progress_style()
+            for key, widget in self.remote_busy_bars.items():
+                widget.set_percent(None)
+                widget.setVisible(key == chosen)
+        self.remote_busy_box.setVisible(bool(text))
+
+    def _show_remote_progress(self, phase: str, percent: int, main: bool):
+        """A git --progress százaléka: a felirat minden szakaszt mutat, a csík a főt."""
+        self.remote_busy_label.setText(f"{self._remote_busy_text}  {phase} {percent}%")
+        if main:
+            for widget in self.remote_busy_bars.values():
+                widget.set_percent(percent)
 
     def _flash(self, text: str, timeout_ms: int = 4000):
         """Átmeneti üzenet az állapotsoron (a git gomb mellett, azt nem takarja el)."""
@@ -1862,6 +1912,19 @@ class MiniIDE(QMainWindow):
         )
         new_from.setEnabled(bool(branches))
         new_from.triggered.connect(lambda: self.create_branch(choose_base=True))
+        # Ág törlése…: halvány piros (saját menüelem – a QAction színe nem állítható)
+        # A Klasszikus stílusban a natív Fusion menü beljebb kezdi a szöveget
+        delete_item = DangerMenuItem(
+            "Ág törlése…", color("danger-soft"), left=19 if style_mode() == "classic" else 4
+        )
+        delete_item.setToolTip(
+            "Helyi ág(ak) törlése, kérésre a GitHubon lévő párjukkal együtt. "
+            "A jelenlegi ág nem törölhető."
+        )
+        delete_item.clicked.connect(lambda: (menu.close(), QTimer.singleShot(0, self.delete_branches)))
+        delete_action = QWidgetAction(menu)
+        delete_action.setDefaultWidget(delete_item)
+        menu.addAction(delete_action)
         menu.addAction("Állapot frissítése").triggered.connect(self.git.refresh)
 
     def _add_branch_grid(self, menu: QMenu, root: Path, branches: list[str], current: str | None):
@@ -2067,6 +2130,82 @@ class MiniIDE(QMainWindow):
             )
             return "a visszahozás ütközött"
         return "félretett változások visszahozva (git stash pop)"
+
+    def delete_branches(self):
+        """Ágmenü → Ág törlése…: ablak (ui/branch_delete_dialog.py), utána megerősítés arról,
+        mi veszne el; a helyi ágak git branch -D-vel, a GitHubon lévők (ha kérted)
+        git push --delete-tel, a háttérben."""
+        root = self.git.root
+        if root is None:
+            return
+        current = self.git.info.branch if self.git.info else None
+        branches = local_branches(root)
+        remote = git_ops.remote_name(root) if remote_mode() == "on" else None
+        remote_list = git_ops.remote_branches(root, remote) if remote else []
+
+        dialog = BranchDeleteDialog(self, branches, current, remote, remote_list)
+        if not dialog.exec() or not dialog.selected:
+            return
+        selected = dialog.selected
+        remote_targets = [b for b in selected if dialog.delete_remote and b in remote_list]
+
+        # Ami megmarad: a többi helyi ág + a távoli ágak (kivéve a most fentről is törölteket)
+        keep = [f"refs/heads/{b}" for b in branches if b not in selected]
+        keep += [f"refs/remotes/{remote}/{b}" for b in remote_list if b not in remote_targets]
+        lines = []
+        for branch in selected:
+            lost = git_ops.lost_commits(root, branch, keep)
+            if lost is None:
+                state = "nem tudom megállapítani, vész-e el commit"
+            elif lost:
+                state = f"⚠ {lost} commit CSAK ezen az ágon van – a törléssel elvész"
+            else:
+                state = "minden commitja megvan máshol is"
+            extra = []
+            if branch in IMPORTANT_BRANCHES:
+                extra.append("⚠ az áthozási út (dev → preview → main) része")
+            if branch in remote_targets:
+                extra.append(f"a GitHubról is törlődik: {remote}/{branch}")
+            elif remote and branch in remote_list:
+                extra.append(f"a GitHubon megmarad: {remote}/{branch}")
+            lines.append(f"• <b>{branch}</b> – {state}" + "".join(f"<br>&nbsp;&nbsp;&nbsp;{e}" for e in extra))
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Ág törlése")
+        box.setTextFormat(Qt.TextFormat.RichText)
+        text = "Biztosan törlöd?<br><br>" + "<br>".join(lines)
+        if remote_targets:
+            text += "<br><br>A GitHubról törölt ág nem hozható vissza a programból."
+        box.setText(text)
+        yes = box.addButton("Igen, törlöm", QMessageBox.ButtonRole.DestructiveRole)
+        cancel = box.addButton("Mégse", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel)
+        box.exec()
+        if box.clickedButton() is not yes:
+            return
+
+        deleted, failed = [], []
+        for branch in selected:
+            ok, out = git_ops.delete_local_branch(root, branch)
+            (deleted if ok else failed).append(branch if ok else f"{branch}: {out}")
+        if failed:
+            QMessageBox.warning(self, "Ág törlése", "Nem sikerült törölni:\n\n" + "\n".join(failed))
+        if deleted:
+            self._flash(f"Ág törölve: {', '.join(deleted)}", 6000)
+        self.git.refresh()
+
+        if remote_targets:
+            def done(ok, out):
+                if ok:
+                    self._flash(f"A GitHubról is törölve: {', '.join(remote_targets)}", 6000)
+                else:
+                    self.git_panel._remote_failed("Törlés a GitHubról nem sikerült", out)
+
+            self.git_panel._run_remote(
+                ["push", remote, "--delete", *remote_targets],
+                f"törlés ({', '.join(remote_targets)})…", done,
+            )
 
     def create_branch(self, choose_base: bool = False):
         """Új helyi ág – a jelenlegi ágból, vagy (choose_base) egy választott ágból.

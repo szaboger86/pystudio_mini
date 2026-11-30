@@ -13,6 +13,13 @@ dolgozol); **jobb oldalt a GitHubon lévők** – csak támpont: `✔ egyezik`, 
 (`+ origin/<ág>` – létrejön a helyi párja). Eltérésnél **ⓘ**: az eltérő commitok
 egyenként, összehasonlítással. A fejlécben **⇣ Letöltés**.
 
+**Ág törlése…** (halvány piros pont az ágmenü alján): jelölőnégyzetekkel egyszerre több
+helyi ág is törölhető. A **jelenlegi ág nem törölhető** – előbb válts át egy másikra.
+Törlés előtt egy megerősítés megmutatja, hány commit veszne el (ami egyik megmaradó
+ágon sincs meg), és külön jelzi a main / preview / dev ágat. **„A GitHubról is
+törölje”** (alapból kikapcsolva): a kijelöltek GitHubon lévő párját is törli
+(`git push --delete`) – ez visszafordíthatatlan.
+
 ## Git panel (bal ikonsor → Git)
 
 - **Cím** (kötelező) + **Leírás**, **Commit** – csak a kipipált fájlok kerülnek bele.
@@ -39,6 +46,10 @@ Ha a projektnek van távoli tárolója, a fő gomb a **⇅ Szinkronizálás**: a
 Felülírás (force push) nincs. A gomb felirata mutatja, mi vár: `↓3` lejönne, `↑2`
 felmenne; ha a GitHubon újabb van, félkövér. Projekt megnyitásakor a program csendben
 ránéz a GitHubra, így a másik gépen végzett munka rögtön látszik.
+
+Ha a **jelenlegi ág még nincs fent** (pl. most hoztad létre), ugyanez a gomb
+**⇡ Feltöltés: ágnév** feliratot kap: csak ezt az ágat tölti fel (előtte rákérdez), és
+utána újra ⇅ Szinkronizálás lesz.
 
 A **▾** menüben áganként: *Letöltés* (csak megnézi), *Frissítés* és *Feltöltés* (csak a
 jelenlegi ág). **↗ GitHub**: a tároló oldala a böngészőben. Bejelentkezés SSH-kulccsal
