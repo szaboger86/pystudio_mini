@@ -46,6 +46,7 @@ pystudio_mini/
     ├── git.py                 # Git állapot + helyi ágak (csak helyi műveletek, nincs push)
     ├── git_ops.py             # Commit, pillanatkép, áthozás (merge / cherry-pick), stash, visszaállás
     ├── git_panel.py           # Git nézet az oldalsávban
+    ├── github_setup.py        # GitHubra tétel: SSH-kulcs, belépés, tároló (böngészőben), feltöltés
     ├── merge_dialog.py        # Kiválogatás egyesével (cherry-pick) – jelölőnégyzetes commitlista
     ├── conflict_bar.py        # Sárga ütközéssáv a szerkesztő fölött (Elfogad / megszakítás)
     ├── branch_switch_dialog.py # Ágváltás kérdőablak + „Új ág innen…” ablak
@@ -132,6 +133,11 @@ GitHub (ha a projektnek van távoli tárolója): a Git panelen az ágak eltéré
 fent, ✔ egyezik) és ⇣ Letöltés (fetch) / ⇣ Frissítés (pull) / ⇡ Feltöltés (push) gomb; az ágmenü
 jobb oszlopában a távoli ágak, fejlécében ⇣ Letöltés. Feltöltés előtt rákérdez, felülírás (force push) nincs. Beállítások → Git → GitHub:
 használom / nem használom (szürke gombok) / rejtve. Bejelentkezés SSH-kulccsal (git@github.com:…).
+Ha még nincs távoli tároló: ⇡ GitHubra tétel… (https-címnél: 🔑 SSH-ra állítás…) – lépésenkénti
+ablak (ui/github_setup.py): SSH-kulcs (ha nincs, létrehozza), GitHub-belépés ellenőrzése (ha nem
+enged be: kulcs másolása + a GitHub kulcsoldala), tároló létrehozása a kitöltött github.com/new
+oldalon (a program figyeli, mikor jött létre), majd a cím beállítása és a kipipált ágak feltöltése.
+Token / jelszó nem kell. Belépési hibánál a hibaablakból is megnyitható.
 
 
 
@@ -327,6 +333,23 @@ folyamat jön. Semmit nem ír felül.
 ⇡ Feltöltés: `git push` a háttérben, előtte rákérdez (mennyi commit megy fel, hova). Felülírás
 (force push) nincs: ha a GitHubon újabb van, a GitHub elutasítja, és a program a Frissítést javasolja.
 Új ágnál a feltöltés létrehozza és összeköti a távoli ággal (`-u`).
+
+### open_github_setup
+⇡ GitHubra tétel… / 🔑 SSH-ra állítás… (és a belépési hibaablak „Beállítás lépésről lépésre…”
+gombja): a `GitHubSetupDialog` (ui/github_setup.py) – varázsló: fent lépéssáv (✔ / ① …) és
+összesített folyamatjelző, egyszerre egy oldal (Vissza / Tovább), alul ide-oda futó csík, amíg a
+háttérben dolgozik vagy a böngészőre vár (eltelt idővel). Sikeres lépés után magától továbblép;
+a tároló létrejöttekor a tálcán jelez és előre hozza az ablakot. Négy ellenőrzött lépés:
+1. SSH-kulcs: `~/.ssh/id_ed25519|id_ecdsa|id_rsa`; ha nincs, `ssh-keygen -t ed25519 -N ""`
+   (meglévőt soha nem ír felül).
+2. Belépés: `ssh -T git@github.com` – a „Hi <név>!” válaszból a felhasználónév. Ha nem enged be:
+   a nyilvános kulcs szövege, Kulcs másolása, GitHub kulcsoldal ↗, Újra ellenőrzés.
+3. Tároló: `git ls-remote` – nincs / üres / van tartalom. Ha nincs: a kitöltött
+   `github.com/new?name=…&visibility=private` oldal nyílik a böngészőben, a program 4 mp-enként
+   ránéz (legfeljebb ~5 percig).
+4. `git remote add` / `set-url` a `git@github.com:<tulajdonos>/<név>.git` címre, majd
+   `git push -u` a kipipált ágakkal (a `mentes/*` ágak alapból nincsenek kipipálva). Ha a tárolóban
+   már van tartalom, feltöltés helyett csak `fetch` – utána Frissítés, Feltöltés (felülírás nincs).
 
 ### _run_remote
 A hálózati git-műveletek futtatója (QProcess, háttérben): jelszót nem kér (`GIT_TERMINAL_PROMPT=0`,
