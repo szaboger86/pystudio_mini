@@ -47,6 +47,10 @@ Felülírás (force push) nincs. A gomb felirata mutatja, mi vár: `↓3` lejön
 felmenne; ha a GitHubon újabb van, félkövér. Projekt megnyitásakor a program csendben
 ránéz a GitHubra, így a másik gépen végzett munka rögtön látszik.
 
+Ha a **jelenlegi ág még nincs fent** (pl. most hoztad létre), ugyanez a gomb
+**⇡ Feltöltés: ágnév** feliratot kap: csak ezt az ágat tölti fel (előtte rákérdez), és
+utána újra ⇅ Szinkronizálás lesz.
+
 A **▾** menüben áganként: *Letöltés* (csak megnézi), *Frissítés* és *Feltöltés* (csak a
 jelenlegi ág). **↗ GitHub**: a tároló oldala a böngészőben. Bejelentkezés SSH-kulccsal
 (`git@github.com:…`).
