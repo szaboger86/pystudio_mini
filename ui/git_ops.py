@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 
-from ui.git import run_git
+from ui.git import local_branches, run_git
 
 # A szokásos fejlesztési út: amelyik ág létezik ezek közül, az kerül az útba
 FLOW = ("dev", "preview", "main")
@@ -472,10 +472,12 @@ def mark_resolved(root: Path, path: str) -> tuple[bool, str]:
 
 def merge_source(root: Path) -> str:
     """Melyik ágból hozunk át éppen (a MERGE_HEAD ágneve)."""
-    ok, out = run_git(root, "name-rev", "--name-only", "--refs=refs/heads/*", "MERGE_HEAD")
-    if not ok or not out or out == "undefined":
-        return "?"
-    return re.split(r"[~^]", out.removeprefix("heads/"))[0]
+    # Előbb helyi ág, aztán távoli (a Frissítésnél a forrás pl. origin/main)
+    for refs, prefix in (("refs/heads/*", "heads/"), ("refs/remotes/*", "remotes/")):
+        ok, out = run_git(root, "name-rev", "--name-only", f"--refs={refs}", "MERGE_HEAD")
+        if ok and out and out != "undefined":
+            return re.split(r"[~^]", out.removeprefix(prefix))[0]
+    return "?"
 
 
 def finish_merge(root: Path) -> tuple[bool, str]:
@@ -488,7 +490,21 @@ def finish_merge(root: Path) -> tuple[bool, str]:
         if not ok:
             return False, out
     _ok, target = run_git(root, "branch", "--show-current")
-    return run_git(root, "commit", "-m", f"Áthozás: {merge_source(root)} → {target or 'HEAD'}")
+    return run_git(root, "commit", "-m", merge_message(root, target or "HEAD"))
+
+
+def merge_message(root: Path, target: str) -> str:
+    """A lezáró commit üzenete. Ha a beolvasztást a program indította saját üzenettel
+    (pl. „Frissítés: origin/main → main”), az marad – különben „Áthozás: <forrás> → <cél>”."""
+    ok, git_dir = run_git(root, "rev-parse", "--absolute-git-dir")
+    if ok:
+        try:
+            first = (Path(git_dir) / "MERGE_MSG").read_text(encoding="utf-8").splitlines()[0].strip()
+        except (OSError, IndexError):
+            first = ""
+        if first.startswith(("Frissítés:", "Áthozás:")) and "?" not in first:
+            return first
+    return f"Áthozás: {merge_source(root)} → {target}"
 
 
 # ------------------------------------------------------- kiválogatás (cherry-pick)
@@ -758,6 +774,100 @@ def ahead_behind(root: Path, local: str, remote_ref: str) -> tuple[int, int] | N
 
 def has_upstream(root: Path, branch: str) -> bool:
     return run_git(root, "rev-parse", "--abbrev-ref", f"{branch}@{{upstream}}")[0]
+
+
+# ------------------------------------------------------------------ szinkronizálás
+#
+# ⇅ Szinkronizálás = a projekt MINDEN ága egyszerre (nem csak a jelenlegi):
+#   ↓ ahol csak a GitHubon van új → a helyi ág előrelép (semmit nem ír felül)
+#   + ami csak a GitHubon van → létrejön a helyi párja
+#   ↑ ahol csak itt van új (vagy még nincs fent) → egyetlen push-sal fel
+#   ⚠ ahol mindkét helyen van új → a jelenlegi ágon beolvasztás (kérdez), a többin jelzés
+# A program mentő ágai (mentes/…) kimaradnak.
+
+SYNC_SKIP_PREFIXES = ("mentes/",)
+
+
+@dataclass
+class SyncItem:
+    branch: str
+    # ok / pull / push / new_local (csak itt) / new_remote (csak fent) / diverged / unknown
+    action: str
+    ahead: int = 0  # ↑ csak itt
+    behind: int = 0  # ↓ csak fent
+
+
+def sync_plan(root: Path, remote: str) -> list[SyncItem]:
+    """Minden ág teendője a legutóbbi letöltés (fetch) szerint."""
+    local = [b for b in local_branches(root) if not b.startswith(SYNC_SKIP_PREFIXES)]
+    on_remote = set(remote_branches(root, remote))
+    items = []
+    for branch in local:
+        if branch not in on_remote:
+            items.append(SyncItem(branch, "new_local"))
+            continue
+        state = ahead_behind(root, branch, f"{remote}/{branch}")
+        if state is None:
+            items.append(SyncItem(branch, "unknown"))
+            continue
+        ahead, behind = state
+        if ahead and behind:
+            action = "diverged"
+        elif ahead:
+            action = "push"
+        elif behind:
+            action = "pull"
+        else:
+            action = "ok"
+        items.append(SyncItem(branch, action, ahead, behind))
+    for branch in sorted(on_remote - set(local_branches(root))):
+        if not branch.startswith(SYNC_SKIP_PREFIXES):
+            items.append(SyncItem(branch, "new_remote"))
+    return items
+
+
+def sync_counts(items: list[SyncItem]) -> tuple[int, int]:
+    """(↓ letöltendő, ↑ feltöltendő) commitok / ágak száma a gomb feliratához."""
+    down = sum(i.behind for i in items) + sum(1 for i in items if i.action == "new_remote")
+    up = sum(i.ahead for i in items) + sum(1 for i in items if i.action == "new_local")
+    return down, up
+
+
+def fast_forward_branch(root: Path, branch: str, remote_ref: str, current: bool) -> tuple[bool, str]:
+    """A helyi ág előreléptetése a távolira – csak előre (fast-forward), felülírás nélkül.
+    A jelenlegi ágnál merge --ff-only (a munkamappa is frissül); a többinél egy helyi
+    fetch, ami nem-előre-lépést (adatvesztést) elutasít."""
+    if current:
+        return run_git(root, "merge", "--ff-only", remote_ref)
+    return run_git(root, "fetch", ".", f"refs/remotes/{remote_ref}:refs/heads/{branch}")
+
+
+def merge_remote_elsewhere(root: Path, branch: str, remote_ref: str) -> tuple[str, str]:
+    """Elágazott, NEM a jelenlegi ág beolvasztása ágváltás nélkül (git merge-tree): ha
+    nincs ütközés, létrejön a merge commit, és az ág rá lép. Állapot: ok / conflict / error.
+    Ütközésnél semmi nem változik – arra az ágra átváltva a megszokott módon javítható."""
+    ok, old = run_git(root, "rev-parse", f"refs/heads/{branch}")
+    if not ok:
+        return "error", old
+    ok, out = run_git(root, "merge-tree", "--write-tree", "--name-only", "--no-messages",
+                      f"refs/heads/{branch}", f"refs/remotes/{remote_ref}")
+    if not ok:
+        lines = out.splitlines()
+        # Ütközésnél az első sor a fa, utána az ütköző fájlok (kilépési kód 1)
+        return ("conflict", "\n".join(lines[1:]) or out) if lines and re.fullmatch(r"[0-9a-f]{40,64}", lines[0]) \
+            else ("error", out)
+    tree = out.splitlines()[0]
+    ok, commit = run_git(root, "commit-tree", tree, "-p", old, "-p", f"refs/remotes/{remote_ref}",
+                         "-m", f"Frissítés: {remote_ref} → {branch}")
+    if not ok:
+        return "error", commit
+    ok, out = run_git(root, "update-ref", f"refs/heads/{branch}", commit, old)
+    return ("ok", "") if ok else ("error", out)
+
+
+def track_remote_branch(root: Path, branch: str, remote: str) -> tuple[bool, str]:
+    """Csak a GitHubon lévő ág helyi párja (követéssel)."""
+    return run_git(root, "branch", "--track", branch, f"{remote}/{branch}")
 
 
 def fast_forward(root: Path, remote_ref: str) -> tuple[bool, str]:

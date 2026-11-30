@@ -130,7 +130,9 @@ Commit (csak a kipipált fájlok) / Pillanatkép, Változások (dupla klikk: kü
 visszavonás új commitban, új ág innen, visszaállás – előtte mentő ág: mentes/<ág>-<idő>).
 Build and Backup: Futtatás menü / eszköztár – a külön programot indítja (build-gui).
 GitHub (ha a projektnek van távoli tárolója): a Git panelen az ágak eltérése (↑ csak itt, ↓ csak
-fent, ✔ egyezik) és ⇣ Letöltés (fetch) / ⇣ Frissítés (pull) / ⇡ Feltöltés (push) gomb; az ágmenü
+fent, ✔ egyezik), fő gombként ⇅ Szinkronizálás (minden ág egyszerre: le és fel), a ▾ menüben
+áganként ⇣ Letöltés (fetch) / ⇣ Frissítés (pull) / ⇡ Feltöltés (push); projekt megnyitásakor
+csendes letöltés (a gombon ↓ n, félkövér, ha a GitHubon újabb van); az ágmenü
 jobb oszlopában a távoli ágak, fejlécében ⇣ Letöltés. Feltöltés előtt rákérdez, felülírás (force push) nincs. Beállítások → Git → GitHub:
 használom / nem használom (szürke gombok) / rejtve. Bejelentkezés SSH-kulccsal (git@github.com:…).
 Ha még nincs távoli tároló: ⇡ GitHubra tétel… (https-címnél: 🔑 SSH-ra állítás…) – lépésenkénti
@@ -319,6 +321,20 @@ buborék akkor jelenik meg, ha az egér még ott van.
 
 
 ## ui/git_panel.py – Git nézet (GitHub)
+
+### do_sync
+⇅ Szinkronizálás: `git fetch --prune`, majd `git_ops.sync_plan` szerint minden ág (a `mentes/*`
+kivételével): csak fent új → előreléptetés (`fast_forward_branch`: jelenleginél `merge --ff-only`,
+a többinél helyi `fetch . origin/x:x`, ami nem-előre-lépést elutasít); csak fent lévő ág →
+`branch --track`; elágazott jelenlegi ág → kérdés, `merge_remote` (ütközésnél a megszokott javítás,
+a szinkronizálás ott megáll); elágazott másik ág → `merge_remote_elsewhere` (`git merge-tree
+--write-tree` + `commit-tree` + `update-ref`, ágváltás nélkül; ütközésnél nem változik semmi,
+csak jelzi). Végül egyetlen `git push -u origin <ágak>` mindarra, ami itt újabb / még nincs fent.
+Eredmény: állapotsor-üzenet, ha volt teendő igénylő eset, összefoglaló ablak.
+
+### _auto_fetch
+Projekt megnyitásakor (projektenként egyszer) csendes `git fetch` – csak SSH-s címnél és
+„használom” módban; hibát nem jelez. Utána a Szinkronizálás gomb mutatja a ↓ / ↑ számokat.
 
 ### do_fetch
 ⇣ Letöltés: `git fetch` a háttérben – megnézi, mi van a GitHubon; a helyi ágakhoz nem nyúl, csak
