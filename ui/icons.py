@@ -31,6 +31,14 @@ SVG_ICONS: dict[str, str] = {
         <path {_STROKE} d="M8 4v4.5h7V4"/>
         <path fill="none" stroke="{{accent}}" stroke-width="1.6" stroke-linejoin="round"
               d="M7 20v-6h10v6"/>""",
+    "undo": f"""
+        <path {_STROKE} d="M9 14 4 9l5-5"/>
+        <path fill="none" stroke="{{accent}}" stroke-width="1.6" stroke-linecap="round"
+              d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>""",
+    "redo": f"""
+        <path {_STROKE} d="m15 14 5-5-5-5"/>
+        <path fill="none" stroke="{{accent}}" stroke-width="1.6" stroke-linecap="round"
+              d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>""",
     "run": f"""<path fill="{GREEN}" d="M7 4.5 19.5 12 7 19.5z"/>""",
     "stop": f"""<rect x="6" y="6" width="12" height="12" rx="1.8" fill="{RED}"/>""",
     "terminal": f"""

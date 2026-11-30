@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
 
 from ui import git_ops
 from ui.git_ops import FileChange
+from ui.legend_dialog import show_legend
 from ui.settings import diff_layout, git_tab_width
 from ui.theme import color
 
@@ -311,9 +312,18 @@ class ChangesView(QWidget):
 
         # --- Összehasonlítás: fájllista | előtte – utána
         compare = QSplitter(Qt.Orientation.Horizontal)
+        files_box = QWidget()
+        files_layout = QVBoxLayout(files_box)
+        files_layout.setContentsMargins(0, 0, 0, 0)
+        files_layout.setSpacing(2)
+        legend = QLabel('<a href="status">ⓘ Mit jelent az M, A, D…?</a>')
+        legend.setToolTip("Súgó → Jelek és rövidítések (F1)")
+        legend.linkActivated.connect(lambda key: show_legend(self, key))
+        files_layout.addWidget(legend)
         self.file_list = QListWidget()
         self.file_list.currentRowChanged.connect(self._show_file)
-        compare.addWidget(self.file_list)
+        files_layout.addWidget(self.file_list, 1)
+        compare.addWidget(files_box)
         self.side = SideBySide()
         compare.addWidget(self.side)
         compare.setStretchFactor(1, 1)

@@ -13,8 +13,11 @@ Részletes kódmagyarázat Claude-dal (a gépen lévő Claude Code parancson ker
   nem futtat parancsot), csak a neki átadott szöveget látja, és szöveget ad vissza.
 - Mit kap: a függvény / osztály kódját, a fájl import-sorait és (beállítható) a
   projekt readme.md-jét – abból érti, mire való a program.
-- A válasz megmarad (~/.local/share/PyStudioMini/explain/): amíg a kód nem változik,
-  ugyanarra nem kérdez újra (azonnali, és nem fogy a keret). „Újra” gombbal friss.
+- A válasz megmarad. Alapból a PROJEKTBEN (.pystudio/explain/<fájl>/<név>.md) – így
+  gittel a többi gépre is átkerül, és olvasható Markdownként a GitHubon is. Ha a kód
+  azóta változott, a régi magyarázat „⚠ elavult” jelzéssel látszik (Újra = friss).
+  Beállítások → Kódmagyarázat → Tárolás: „csak ezen a gépen” módban a régi helyen,
+  a ~/.local/share/PyStudioMini/explain/ mappában (projekten kívüli fájloknál is ott).
 """
 
 from __future__ import annotations
@@ -118,6 +121,42 @@ def detail() -> str:
 
 def set_value(key: str, value) -> None:
     _settings().setValue(key, value)
+
+
+STORE_MODES = {
+    "project": ("A projektben – .pystudio/explain/ (alapértelmezett)",
+                ("A magyarázatok a projekt mappájába kerülnek, fájlonként és függvényenként egy-egy "
+                 ".md fájlba. Commitolva a GitHubon keresztül a többi gépen is megvannak (ott nem "
+                 "fogy rájuk újra a keret), és a GitHubon is olvashatók.")),
+    "local": ("Csak ezen a gépen",
+              "~/.local/share/PyStudioMini/explain/ – nem kerül a projektbe / gitbe."),
+}
+PROJECT_DIR = Path(".pystudio") / "explain"
+
+
+# Modell: modell nélkül a Claude Code az alapértelmezett (legerősebb, hosszan gondolkodó)
+# modellt használja – egy nagy diffre ez percekig tart. A Sonnet ugyanerre ~7 mp.
+MODELS = {
+    "sonnet": ("Sonnet – gyors és alapos (alapértelmezett)", "Pár másodperc, a legtöbb feladatra bőven elég."),
+    "haiku": ("Haiku – a leggyorsabb", "Egyszerű kérdésekre (commit üzenet, hibaüzenet) is jó; néha felületesebb."),
+    "opus": ("Opus – a legalaposabb, de lassú", "Bonyolult kódnál; egy nagy diffre akár percekig is gondolkodhat."),
+}
+DEFAULT_MODEL = "sonnet"
+
+
+def model() -> str:
+    value = str(_settings().value("explain/model", DEFAULT_MODEL))
+    return value if value in MODELS else DEFAULT_MODEL
+
+
+def model_args(effort: str = "low") -> list[str]:
+    """A claude -p modell- és gondolkodási kapcsolói (effort: low / medium / high)."""
+    return ["--model", model(), "--effort", effort]
+
+
+def store_mode() -> str:
+    value = str(_settings().value("explain/store", "project"))
+    return value if value in STORE_MODES else "project"
 
 
 def claude_command() -> str | None:
@@ -302,6 +341,87 @@ def build_prompt(name: str, source: str, file_text: str, file_label: str,
     return "\n".join(parts)
 
 
+# ------------------------------------------------------- tárolás a projektben
+
+def qualified_name(text: str, line: int) -> str | None:
+    """A line. sorban kezdődő def / class teljes neve, pl. "CodeEditor._shift_lines"."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return None
+
+    def walk(node, prefix: str) -> str | None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                name = f"{prefix}{child.name}"
+                if child.lineno == line:
+                    return name
+                found = walk(child, f"{name}.")
+                if found:
+                    return found
+        return None
+
+    return walk(tree, "")
+
+
+def code_key(source: str, level: str) -> str:
+    """A kód (sorvégi szóközök nélkül) és a részletesség lenyomata – ez dönti el, hogy a
+    mentett magyarázat még friss-e. A readme és az importok szándékosan nincsenek benne:
+    egy readme-javítás miatt ne „avuljon el” minden magyarázat."""
+    normalized = "\n".join(line.rstrip() for line in source.strip().splitlines())
+    return hashlib.sha1(f"{level}\n{normalized}".encode()).hexdigest()
+
+
+def project_file(project_root: Path, rel_path: str, qualname: str) -> Path:
+    """.pystudio/explain/ui/editor.py/CodeEditor._shift_lines.md"""
+    safe = re.sub(r"[^\w.\-]", "_", qualname)
+    return project_root / PROJECT_DIR / rel_path / f"{safe}.md"
+
+
+_HEADER_START = "<!-- pystudio-explain"
+
+
+def write_saved(path: Path, rel_path: str, qualname: str, key: str, level: str, answer: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y-%m-%d %H:%M")
+    header = (
+        f"{_HEADER_START}\nfájl: {rel_path}\nnév: {qualname}\nkód: {key}\n"
+        f"részletesség: {level}\ndátum: {stamp}\n-->\n"
+    )
+    path.write_text(f"{header}# `{qualname}` – {rel_path}\n\n{answer.strip()}\n", encoding="utf-8")
+    readme = path.parents[len(Path(rel_path).parts)] / "README.md"
+    if not readme.exists():
+        readme.write_text(
+            "# Kódmagyarázatok (PyStudio Mini)\n\n"
+            "A PyStudio Mini Ⓒ Claude-magyarázatai: fájlonként egy mappa, függvényenként / "
+            "osztályonként egy `.md` fájl. A program innen mutatja meg őket újra (nem kérdezi "
+            "újra Claude-ot); ha a kód azóta változott, „elavult” jelzéssel.\n\n"
+            "Nyugodtan commitolható (más gépen is megvannak), vagy törölhető – akkor szükség "
+            "esetén újra elkészülnek.\n",
+            encoding="utf-8",
+        )
+
+
+def read_saved(path: Path) -> tuple[dict[str, str], str] | None:
+    """(fejléc-mezők, magyarázat szövege) – a fejléc és a címsor nélkül."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    meta: dict[str, str] = {}
+    body = text
+    if text.startswith(_HEADER_START):
+        head, _sep, body = text.partition("-->")
+        for line in head.splitlines()[1:]:
+            key, sep, value = line.partition(":")
+            if sep:
+                meta[key.strip()] = value.strip()
+    body = body.lstrip("\n")
+    if body.startswith("# "):
+        body = body.split("\n", 1)[1] if "\n" in body else ""
+    return meta, body.strip()
+
+
 def _cache_file(prompt: str) -> Path:
     key = hashlib.sha1(prompt.encode("utf-8")).hexdigest()
     return local_history.data_dir() / "explain" / f"{key}.md"
@@ -324,9 +444,12 @@ def render_markdown(text: str) -> str:
 # --------------------------------------------------------------------- panel
 
 class ExplainPanel(QWidget):
-    """Jobb oldali panel (az Előnézet mellett): a Claude-magyarázat."""
+    """Jobb oldali panel (az Előnézet mellett): a Claude-magyarázat és a ✨ AI-feladatok
+    (hiba magyarázata, commit előtti ellenőrzés – ui/ai.py) eredménye."""
 
     close_requested = Signal()
+    # A válaszban lévő `fájl:sor` hivatkozásra kattintva (projekt-relatív út, sor 1-től)
+    goto_requested = Signal(str, int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -384,8 +507,11 @@ class ExplainPanel(QWidget):
         self.confirm_box.hide()
         layout.addWidget(self.confirm_box)
         self.view = QTextBrowser()
-        self.view.setOpenExternalLinks(True)
+        self.view.setOpenLinks(False)
+        self.view.anchorClicked.connect(self._on_link)
         layout.addWidget(self.view, 1)
+        self._ai_task: tuple[str, str, str | None] | None = None
+        self._ai_job = None
 
         self._tick = QTimer(self)
         self._tick.setInterval(1000)
@@ -407,11 +533,21 @@ class ExplainPanel(QWidget):
     # -------------------------------------------------------------- kérés
 
     def explain(self, name: str, code: str, file_text: str, file_label: str,
-                project_root: Path | None) -> None:
+                project_root: Path | None, qualname: str | None = None,
+                rel_path: str | None = None) -> None:
+        """rel_path: a fájl útja a projekten belül (pl. ui/editor.py); None = projekten kívül."""
+        self._ai_task = None
+        if self._ai_job is not None:
+            self._ai_job.stop()
+        level = detail()
+        saved_path = None
+        if store_mode() == "project" and project_root is not None and rel_path:
+            saved_path = project_file(project_root, rel_path, qualname or name)
         self._request = {
-            "name": name, "label": file_label,
+            "name": name, "label": file_label, "qualname": qualname or name, "rel": rel_path,
             "prompt": build_prompt(name, code, file_text, file_label, project_root,
-                                   detail(), use_readme()),
+                                   level, use_readme()),
+            "key": code_key(code, level), "level": level, "saved": saved_path,
         }
         self._stop()
         self.confirm_box.hide()
@@ -440,8 +576,30 @@ class ExplainPanel(QWidget):
         self._stop()
         name, label, prompt = self._request["name"], self._request["label"], self._request["prompt"]
         self.title.setText(f"{name}  –  {label}")
+        saved_path = self._request["saved"]
+        if saved_path is not None and not force:
+            saved = read_saved(saved_path) if saved_path.is_file() else None
+            if saved is not None:
+                meta, answer = saved
+                when = meta.get("dátum", "")
+                rel = f"{PROJECT_DIR.as_posix()}/{self._request['rel']}/{saved_path.name}"
+                if meta.get("kód") == self._request["key"]:
+                    self.status.setText(f"Mentett magyarázat ({when}) – a kód azóta nem változott. "
+                                        f"Helye a projektben: {rel}. Friss válaszhoz: Újra.")
+                    self.view.setHtml(render_markdown(answer))
+                else:
+                    self.status.setText(
+                        f"⚠ Elavult: a kód (vagy a részletesség) {when} óta változott – ez a "
+                        "korábbi magyarázat. Friss válaszhoz: Újra (a keretből fogy)."
+                    )
+                    self.view.setHtml(
+                        "<p style='color:#F67400'><b>⚠ Ez a magyarázat a kód egy korábbi "
+                        "változatához készült.</b></p>" + render_markdown(answer)
+                    )
+                self.again_button.setEnabled(True)
+                return
         cache = _cache_file(prompt)
-        if cache.is_file() and not force:
+        if saved_path is None and cache.is_file() and not force:
             when = local_history.describe_time(cache.stat().st_mtime)
             self.status.setText(f"Korábbi magyarázat ({when}) – a kód azóta nem változott. "
                                 "Friss válaszhoz: Újra.")
@@ -471,6 +629,7 @@ class ExplainPanel(QWidget):
             "--strict-mcp-config",       # MCP-szerverek nélkül
             "--no-session-persistence",  # ne kerüljön a Claude Code munkamenetei közé
             "--output-format", "text",
+            *model_args("medium"),  # gyors modell: a magyarázat pár másodperc
             "--append-system-prompt", SYSTEM_PROMPT,
         ])
         # Semleges munkamappa: a projekt CLAUDE.md-je ne kerüljön bele a kérdésbe
@@ -485,7 +644,84 @@ class ExplainPanel(QWidget):
         process.closeWriteChannel()
         QTimer.singleShot(TIMEOUT_MS, lambda p=process: self._timeout(p))
 
+    # ------------------------------------------------------------ ✨ AI-feladatok
+
+    def _on_link(self, url) -> None:
+        text = url.toString()
+        if text.startswith("goto:"):
+            target = text[5:]
+            path, sep, line = target.rpartition(":")
+            if not sep or not line.isdigit():
+                path, line = target, "1"
+            # Csak projekten belüli, relatív út (a modell válaszából jön – ne vigyen ki)
+            if path and not path.startswith("/") and ".." not in Path(path).parts:
+                self.goto_requested.emit(path, int(line))
+        elif url.scheme() in ("http", "https"):
+            from PySide6.QtGui import QDesktopServices
+
+            QDesktopServices.openUrl(url)
+
+    def run_ai(self, title: str, prompt: str, kind: str | None, force: bool = False,
+               question: str = "", effort: str = "low") -> None:
+        """Egy ✨ AI-feladat (ui/ai.py) futtatása; az eredmény itt jelenik meg.
+        kind: a megjegyzés fajtája (pl. "error") – None: nem jegyzi meg (pl. ellenőrzés)."""
+        from ui import ai
+
+        self._stop()
+        if self._ai_job is not None:
+            self._ai_job.stop()
+        self.confirm_box.hide()
+        self._request = None
+        self._ai_task = (title, prompt, kind)
+        self.title.setText(title)
+        if kind and not force:
+            saved = ai.cached(kind, prompt)
+            if saved:
+                self.status.setText("Korábbi válasz – nem fogyott token. Friss válaszhoz: Újra.")
+                self.view.setHtml(ai.render(saved))
+                self.again_button.setEnabled(True)
+                return
+        if not ai.confirm(self, title.lstrip("✨ "), question):
+            self.status.setText("Nem kérdeztem Claude-ot – nem fogyott token.")
+            self.view.setHtml("")
+            self.again_button.setEnabled(True)
+            return
+        job = ai.ClaudeJob(self)
+        job.done.connect(lambda answer, j=job: self._ai_done(j, answer))
+        job.failed.connect(lambda message, details, j=job: self._ai_failed(j, message, details))
+        self._ai_job = job
+        self.view.setHtml("")
+        self.again_button.setEnabled(False)
+        if job.start(prompt, effort=effort):
+            self._started = job.started_at
+            self._update_wait()
+            self._tick.start()
+
+    def _ai_done(self, job, answer: str) -> None:
+        from ui import ai
+
+        if job is not self._ai_job or self._ai_task is None:
+            return
+        self._tick.stop()
+        _title, prompt, kind = self._ai_task
+        if kind:
+            ai.remember(kind, prompt, answer)
+        seconds = int(time.time() - job.started_at)
+        self.status.setText(f"Claude válasza ({seconds} mp alatt)."
+                            + (" Megjegyezve – ugyanerre nem kérdez újra." if kind else ""))
+        self.view.setHtml(ai.render(answer))
+        self.again_button.setEnabled(True)
+
+    def _ai_failed(self, job, message: str, details: str) -> None:
+        if job is self._ai_job:
+            self._fail(message, details)
+            self.again_button.setEnabled(True)
+
     def _again(self) -> None:
+        if self._ai_task is not None and self._request is None:
+            title, prompt, kind = self._ai_task
+            self.run_ai(title, prompt, kind, force=True)
+            return
         if confirm_claude():
             self._ask_first()
             self._force_next = True
@@ -533,14 +769,22 @@ class ExplainPanel(QWidget):
                 err or out,
             )
             return
+        request = self._request or {}
+        saved_path = request.get("saved")
+        where = ""
         try:
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_text(out, encoding="utf-8")
+            if saved_path is not None:
+                write_saved(saved_path, request["rel"], request["qualname"], request["key"],
+                            request["level"], out)
+                where = f" Mentve a projektbe: {PROJECT_DIR.as_posix()}/{request['rel']}/{saved_path.name}"
+            else:
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                cache.write_text(out, encoding="utf-8")
         except OSError:
             pass
         seconds = int(time.time() - self._started)
         self.status.setText(f"Claude válasza ({seconds} mp alatt). Megjegyezve: amíg a kód nem "
-                            "változik, legközelebb azonnal itt lesz.")
+                            f"változik, legközelebb azonnal itt lesz.{where}")
         self.view.setHtml(render_markdown(out))
         self.again_button.setEnabled(True)
 

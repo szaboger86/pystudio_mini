@@ -14,7 +14,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush
-from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem
+from PySide6.QtWidgets import QMenu, QTreeWidget, QTreeWidgetItem
 
 from ui.linter import is_error
 from ui.theme import color, theme_signals
@@ -22,6 +22,7 @@ from ui.theme import color, theme_signals
 PATH_ROLE = Qt.ItemDataRole.UserRole
 LOCATION_ROLE = Qt.ItemDataRole.UserRole + 1
 KEY_ROLE = Qt.ItemDataRole.UserRole + 2
+DIAG_ROLE = Qt.ItemDataRole.UserRole + 3
 
 # (forrás kulcs, megjelenített név) – ebben a sorrendben jelennek meg
 SOURCES = (("python", "Python"), ("ruff", "Ruff"))
@@ -31,6 +32,8 @@ class ProblemsPanel(QTreeWidget):
     # (fájl útvonala, sor, oszlop) – mindkettő 1-től számozva
     problem_activated = Signal(Path, int, int)
     count_changed = Signal(int)
+    # ✨ Mit jelent? – a hiba magyarázata magyarul (ui/ai.py): fájl, a hiba adatai
+    explain_requested = Signal(Path, dict)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -42,6 +45,8 @@ class ProblemsPanel(QTreeWidget):
         # Az összecsukott csomópontok kulcsai: str(path) vagy f"{path}|{forrás}"
         self._collapsed: set[str] = set()
         self.itemActivated.connect(self._on_activated)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._context_menu)
         self.itemCollapsed.connect(lambda item: self._collapsed.add(item.data(0, KEY_ROLE)))
         self.itemExpanded.connect(lambda item: self._collapsed.discard(item.data(0, KEY_ROLE)))
         theme_signals.changed.connect(self._rebuild)
@@ -116,7 +121,8 @@ class ProblemsPanel(QTreeWidget):
                     )
                     child.setData(0, PATH_ROLE, path)
                     child.setData(0, LOCATION_ROLE, (row, col))
-                    child.setToolTip(0, diag["message"])
+                    child.setData(0, DIAG_ROLE, diag)
+                    child.setToolTip(0, diag["message"] + "\n\nJobb klikk → ✨ Mit jelent? (magyarázat magyarul)")
                     source_node.addChild(child)
                 source_node.setExpanded(source_key not in self._collapsed)
 
@@ -124,6 +130,17 @@ class ProblemsPanel(QTreeWidget):
 
         self.blockSignals(False)
         self.count_changed.emit(self.total())
+
+    def _context_menu(self, pos):
+        item = self.itemAt(pos)
+        diag = item.data(0, DIAG_ROLE) if item is not None else None
+        if not diag:
+            return
+        menu = QMenu(self)
+        menu.addAction("Ugrás a hibára").triggered.connect(lambda: self._on_activated(item, 0))
+        explain = menu.addAction("✨ Mit jelent? – magyarázat magyarul")
+        explain.triggered.connect(lambda: self.explain_requested.emit(item.data(0, PATH_ROLE), diag))
+        menu.exec(self.viewport().mapToGlobal(pos))
 
     def _on_activated(self, item: QTreeWidgetItem, _column: int):
         location = item.data(0, LOCATION_ROLE)

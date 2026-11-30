@@ -21,6 +21,15 @@ pystudio_mini/
     ├── color_scheme.py        # to_dark_qss (sötét a világosból), paletták, rendszerikonok
     ├── icons.py               # Saját SVG-ikonok – csak tartalék, ha nincs rendszer-ikontéma
     ├── about_dialog.py        # Névjegy (verzió, csatorna, futtatókörnyezet)
+    ├── legend_dialog.py       # Súgó → Jelek és rövidítések (F1): M/A/D, ↑ ↓, ✔ … magyarázata
+    ├── help_topics.py         # Súgó → Témakörök (Shift+F1); tartalom: ui/help/*.md
+    ├── ai.py                  # ✨ AI-segédek: commit üzenet, ellenőrzés, Mit jelent? (claude -p)
+    ├── find_bar.py            # Ctrl+F / Ctrl+H: keresés és csere a fájlban
+    ├── search_panel.py        # Ctrl+Shift+F: keresés és csere a projektben (oldalsáv)
+    ├── minimap.py             # Nézet → Minimap (kódtérkép)
+    ├── completion.py          # Kódkiegészítés (jedi), Tab-gyorstipp
+    ├── indent.py              # Tab-szélesség fájltípusonként
+    ├── undo_history.py        # Visszavonás leírással: Ctrl+Z tooltip, Visszavonás ▾ lista
     ├── fonts.py               # Szerkesztő/terminál betűtípus (KDE fixed → JetBrains Mono → Hack …)
     ├── styles/
     │   ├── breeze_style.qss   # Stílusok (világos); a sötétet a program állítja elő
@@ -37,6 +46,7 @@ pystudio_mini/
     ├── git.py                 # Git állapot + helyi ágak (csak helyi műveletek, nincs push)
     ├── git_ops.py             # Commit, pillanatkép, áthozás (merge / cherry-pick), stash, visszaállás
     ├── git_panel.py           # Git nézet az oldalsávban
+    ├── github_setup.py        # GitHubra tétel: SSH-kulcs, belépés, tároló (böngészőben), feltöltés
     ├── merge_dialog.py        # Kiválogatás egyesével (cherry-pick) – jelölőnégyzetes commitlista
     ├── conflict_bar.py        # Sárga ütközéssáv a szerkesztő fölött (Elfogad / megszakítás)
     ├── branch_switch_dialog.py # Ágváltás kérdőablak + „Új ág innen…” ablak
@@ -123,6 +133,11 @@ GitHub (ha a projektnek van távoli tárolója): a Git panelen az ágak eltéré
 fent, ✔ egyezik) és ⇣ Letöltés (fetch) / ⇣ Frissítés (pull) / ⇡ Feltöltés (push) gomb; az ágmenü
 jobb oszlopában a távoli ágak, fejlécében ⇣ Letöltés. Feltöltés előtt rákérdez, felülírás (force push) nincs. Beállítások → Git → GitHub:
 használom / nem használom (szürke gombok) / rejtve. Bejelentkezés SSH-kulccsal (git@github.com:…).
+Ha még nincs távoli tároló: ⇡ GitHubra tétel… (https-címnél: 🔑 SSH-ra állítás…) – lépésenkénti
+ablak (ui/github_setup.py): SSH-kulcs (ha nincs, létrehozza), GitHub-belépés ellenőrzése (ha nem
+enged be: kulcs másolása + a GitHub kulcsoldala), tároló létrehozása a kitöltött github.com/new
+oldalon (a program figyeli, mikor jött létre), majd a cím beállítása és a kipipált ágak feltöltése.
+Token / jelszó nem kell. Belépési hibánál a hibaablakból is megnyitható.
 
 
 
@@ -147,6 +162,9 @@ Ez a szakasz a PyStudio saját kódmagyarázójának is forrása: a szerkesztőb
 sorok végén a kék **ⓘ** jel azt jelenti, hogy itt (egy `###` címsor alatt) le van írva az adott
 függvény – kattintásra jobb oldalt megjelenik, Claude és tokenfogyasztás nélkül. Ahol nincs
 leírás, ott narancs **Ⓒ** jel van: azt Claude magyarázná el (az előfizetés keretéből, előtte rákérdez).
+A Claude-magyarázatok a projektbe kerülnek: `.pystudio/explain/<fájl>/<Osztály.függvény>.md`
+(commitolható – a többi gépen sem kell újra kérdezni). Ha a kód azóta változott, a régi
+magyarázat „⚠ elavult” jelzéssel látszik; Újra = friss. Beállítások → Kódmagyarázat → Tárolás.
 
 
 ## main.py – indítás
@@ -315,6 +333,24 @@ folyamat jön. Semmit nem ír felül.
 ⇡ Feltöltés: `git push` a háttérben, előtte rákérdez (mennyi commit megy fel, hova). Felülírás
 (force push) nincs: ha a GitHubon újabb van, a GitHub elutasítja, és a program a Frissítést javasolja.
 Új ágnál a feltöltés létrehozza és összeköti a távoli ággal (`-u`).
+
+### open_github_setup
+⇡ GitHubra tétel… / 🔑 SSH-ra állítás… (és a belépési hibaablak „Beállítás lépésről lépésre…”
+gombja): a `GitHubSetupDialog` (ui/github_setup.py) – valódi `QWizard` (lapok: `QWizardPage`,
+a Tovább gomb az `isComplete()`-tel csak sikeres lépés után aktív): bal oldalt lépéssáv
+(✔ / ① …) és összesített folyamatjelző, egyszerre egy oldal (Vissza / Tovább), alul ide-oda futó
+csík, amíg a háttérben dolgozik vagy a böngészőre vár (eltelt idővel). Sikeres lépés után magától továbblép;
+a tároló létrejöttekor a tálcán jelez és előre hozza az ablakot. Négy ellenőrzött lépés:
+1. SSH-kulcs: `~/.ssh/id_ed25519|id_ecdsa|id_rsa`; ha nincs, `ssh-keygen -t ed25519 -N ""`
+   (meglévőt soha nem ír felül).
+2. Belépés: `ssh -T git@github.com` – a „Hi <név>!” válaszból a felhasználónév. Ha nem enged be:
+   a nyilvános kulcs szövege, Kulcs másolása, GitHub kulcsoldal ↗, Újra ellenőrzés.
+3. Tároló: `git ls-remote` – nincs / üres / van tartalom. Ha nincs: a kitöltött
+   `github.com/new?name=…&visibility=private` oldal nyílik a böngészőben, a program 4 mp-enként
+   ránéz (legfeljebb ~5 percig).
+4. `git remote add` / `set-url` a `git@github.com:<tulajdonos>/<név>.git` címre, majd
+   `git push -u` a kipipált ágakkal (a `mentes/*` ágak alapból nincsenek kipipálva). Ha a tárolóban
+   már van tartalom, feltöltés helyett csak `fetch` – utána Frissítés, Feltöltés (felülírás nincs).
 
 ### _run_remote
 A hálózati git-műveletek futtatója (QProcess, háttérben): jelszót nem kér (`GIT_TERMINAL_PROMPT=0`,

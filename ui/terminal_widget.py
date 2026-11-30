@@ -21,7 +21,7 @@ from PySide6.QtGui import (
     QGuiApplication,
     QPainter,
 )
-from PySide6.QtWidgets import QMenu, QWidget
+from PySide6.QtWidgets import QMenu, QScrollBar, QWidget
 
 from ui.fonts import terminal_font
 from ui.theme import color, theme_signals
@@ -46,11 +46,16 @@ class ScrollbackScreen(pyte.Screen):
         super().__init__(columns, lines)
         self.history: deque = deque(maxlen=history)
         self.view_offset = 0  # hány sorral vagyunk visszagörgetve (0 = élő nézet)
+        # Az előzményből (a korlát miatt) kiesett sorok száma – ezzel a sorok abszolút
+        # sorszáma görgetés és új kimenet mellett is állandó (a kijelölés ehhez kötődik)
+        self.dropped = 0
 
     def index(self):
         top, bottom = self.margins or pyte.screens.Margins(0, self.lines - 1)
         if self.cursor.y == bottom and top == 0:
             # A pyte a felső sort eldobja (nem írja felül), így a referencia megtartható
+            if len(self.history) == self.history.maxlen:
+                self.dropped += 1
             self.history.append(self.buffer[top])
             if self.view_offset:
                 # Visszagörgetett nézet maradjon a helyén, ne ugráljon az új kimenettel
@@ -62,6 +67,7 @@ class ScrollbackScreen(pyte.Screen):
         if hasattr(self, "history"):
             self.history.clear()
             self.view_offset = 0
+            self.dropped = 0
 
     def visible_row(self, y: int):
         """A képernyő y. sora a görgetési helyzetet figyelembe véve."""
@@ -74,6 +80,27 @@ class ScrollbackScreen(pyte.Screen):
 
     def scroll_view(self, delta: int):
         self.view_offset = max(0, min(len(self.history), self.view_offset + delta))
+
+    # Abszolút sorszám: dropped + index az (előzmény + képernyő) folyamban
+    def first_line(self) -> int:
+        return self.dropped
+
+    def last_line(self) -> int:
+        return self.dropped + len(self.history) + self.lines - 1
+
+    def top_line(self) -> int:
+        """A nézet legfelső sorának abszolút sorszáma."""
+        return self.dropped + len(self.history) - self.view_offset
+
+    def line_at(self, absolute: int):
+        """Egy sor az abszolút sorszáma alapján (None, ha már kiesett / nincs ilyen)."""
+        idx = absolute - self.dropped
+        if idx < 0:
+            return None
+        if idx < len(self.history):
+            return self.history[idx]
+        idx -= len(self.history)
+        return self.buffer[idx] if idx < self.lines else None
 
 
 def _snap_to_grid(font: QFont) -> int:
@@ -132,8 +159,11 @@ def _color(value: str, default: QColor) -> QColor:
 
 
 class TerminalWidget(QWidget):
-    """Interaktív shell a panelben. Görgetés: egérgörgő; másolás/beillesztés: Ctrl+C (kijelöléssel) / Ctrl+V,
-    Ctrl+Shift+C/V és jobbklikkes menü."""
+    """Interaktív shell a panelben.
+    Görgetés: egérgörgő, görgetősáv, Shift+PageUp/PageDown/Home/End.
+    Kijelölés: húzás (a szélen túl húzva tovább görget), dupla klikk = szó, jobbklikk →
+    Mindent kijelöl (a teljes előzménnyel). A kijelölés görgetéskor is megmarad.
+    Másolás/beillesztés: Ctrl+C (kijelöléssel) / Ctrl+V, Ctrl+Shift+C/V és jobbklikkes menü."""
 
     shell_exited = Signal()
 
@@ -168,6 +198,18 @@ class TerminalWidget(QWidget):
         self._last_cursor_y = 0
         theme_signals.changed.connect(self._on_theme_changed)
 
+        # Görgetősáv a jobb szélen (a visszagörgetési előzményhez)
+        self._scrollbar = QScrollBar(Qt.Orientation.Vertical, self)
+        self._scrollbar.setCursor(Qt.CursorShape.ArrowCursor)
+        self._scrollbar.valueChanged.connect(self._on_scrollbar)
+        self._syncing_scrollbar = False
+        self._style_scrollbar()
+        # Kijelölés húzása a widget szélén túl: folyamatos görgetés
+        self._drag_pos: QPoint | None = None
+        self._drag_timer = QTimer(self)
+        self._drag_timer.setInterval(50)
+        self._drag_timer.timeout.connect(self._drag_scroll)
+
     def _apply_font(self, resize: bool = True):
         """Betűtípus a Beállításokból (ui/fonts.py) és a cellarács méretei."""
         font = terminal_font()
@@ -192,7 +234,27 @@ class TerminalWidget(QWidget):
 
     def _on_theme_changed(self):
         self._apply_font()
+        self._style_scrollbar()
         self.update()
+
+    def _style_scrollbar(self):
+        """Keskeny, a terminál hátteréhez illő görgetősáv (sötét terminálon se világítson)."""
+        if not hasattr(self, "_scrollbar"):
+            return
+        background = color("terminal-background").name()
+        handle = QColor(color("terminal-foreground"))
+        handle.setAlpha(90)
+        hover = QColor(handle)
+        hover.setAlpha(150)
+        rgba = lambda c: f"rgba({c.red()}, {c.green()}, {c.blue()}, {c.alpha()})"
+        self._scrollbar.setStyleSheet(
+            f"QScrollBar:vertical {{ background: {background}; width: 10px; margin: 0; border: none; }}"
+            f"QScrollBar::handle:vertical {{ background: {rgba(handle)}; min-height: 24px;"
+            " border-radius: 4px; margin: 2px; }"
+            f"QScrollBar::handle:vertical:hover {{ background: {rgba(hover)}; }}"
+            "QScrollBar::add-line, QScrollBar::sub-line { height: 0; }"
+            "QScrollBar::add-page, QScrollBar::sub-page { background: none; }"
+        )
 
     # ------------------------------------------------------------- shell
 
@@ -338,6 +400,7 @@ class TerminalWidget(QWidget):
         screen.dirty.clear()
         lines.update((self._last_cursor_y, screen.cursor.y))
         self._last_cursor_y = screen.cursor.y
+        self._sync_scrollbar()
         if screen.view_offset or len(lines) > screen.lines // 2:
             self.update()
             return
@@ -357,8 +420,11 @@ class TerminalWidget(QWidget):
         if self.fd is not None:
             fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
+    def _scrollbar_width(self) -> int:
+        return self._scrollbar.sizeHint().width() if hasattr(self, "_scrollbar") else 0
+
     def _resize_screen(self):
-        cols = max(10, (self.width() - 4) // self._cw)
+        cols = max(10, (self.width() - 4 - self._scrollbar_width()) // self._cw)
         rows = max(2, (self.height() - 4) // self._ch)
         if (cols, rows) != (self.screen.columns, self.screen.lines):
             self.screen.resize(rows, cols)
@@ -366,7 +432,34 @@ class TerminalWidget(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        width = self._scrollbar_width()
+        self._scrollbar.setGeometry(self.width() - width, 0, width, self.height())
         self._resize_screen()
+        self._sync_scrollbar()
+
+    # ------------------------------------------------------------ görgetés
+
+    def _sync_scrollbar(self):
+        """A görgetősáv kövesse az előzmény hosszát és a nézet helyzetét."""
+        screen = self.screen
+        history = len(screen.history)
+        self._syncing_scrollbar = True
+        self._scrollbar.setRange(0, history)
+        self._scrollbar.setPageStep(screen.lines)
+        self._scrollbar.setValue(history - screen.view_offset)
+        self._syncing_scrollbar = False
+
+    def _on_scrollbar(self, value: int):
+        if self._syncing_scrollbar:
+            return
+        self.screen.view_offset = len(self.screen.history) - value
+        self.update()
+
+    def scroll_lines(self, delta: int):
+        """delta > 0: vissza (felfelé), < 0: előre (lefelé)."""
+        self.screen.scroll_view(delta)
+        self._sync_scrollbar()
+        self.update()
 
     # ------------------------------------------------------------ rajzolás
 
@@ -431,9 +524,10 @@ class TerminalWidget(QWidget):
 
             if sel is not None:
                 (sy, sx), (ey, ex) = sel
-                if sy <= y <= ey:
-                    start = sx if y == sy else 0
-                    end = ex if y == ey else screen.columns
+                line = screen.top_line() + y
+                if sy <= line <= ey:
+                    start = sx if line == sy else 0
+                    end = ex if line == ey else screen.columns
                     sel_color = color("terminal-selection")
                     sel_color.setAlpha(140)
                     painter.fillRect(
@@ -471,6 +565,7 @@ class TerminalWidget(QWidget):
     def _scroll_to_bottom(self):
         if self.screen.view_offset:
             self.screen.view_offset = 0
+            self._sync_scrollbar()
             self.update()
 
     def keyPressEvent(self, event):
@@ -492,6 +587,18 @@ class TerminalWidget(QWidget):
             return
         if only_ctrl and key == Qt.Key.Key_V:
             self.paste()
+            return
+
+        if mods & Qt.KeyboardModifier.ShiftModifier and key in (
+            Qt.Key.Key_PageUp, Qt.Key.Key_PageDown, Qt.Key.Key_Home, Qt.Key.Key_End
+        ):
+            page = max(1, self.screen.lines - 1)
+            self.scroll_lines({
+                Qt.Key.Key_PageUp: page,
+                Qt.Key.Key_PageDown: -page,
+                Qt.Key.Key_Home: len(self.screen.history),
+                Qt.Key.Key_End: -len(self.screen.history),
+            }[key])
             return
 
         if not self.running:
@@ -532,11 +639,16 @@ class TerminalWidget(QWidget):
             return ""
         (sy, sx), (ey, ex) = sel
         lines = []
-        for y in range(sy, ey + 1):
-            row = self.screen.visible_row(y)
-            start = sx if y == sy else 0
-            end = ex if y == ey else self.screen.columns
+        for line in range(sy, ey + 1):
+            row = self.screen.line_at(line)
+            if row is None:
+                continue
+            start = sx if line == sy else 0
+            end = ex if line == ey else self.screen.columns
             lines.append("".join(row[x].data for x in range(start, end)).rstrip())
+        # A képernyő alján lévő üres sorok ne kerüljenek a vágólapra
+        while lines and not lines[-1]:
+            lines.pop()
         return "\n".join(lines)
 
     def copy_selection(self):
@@ -550,9 +662,10 @@ class TerminalWidget(QWidget):
             self.update()
 
     def select_all(self):
+        """A teljes tartalom kijelölése – a visszagörgethető előzménnyel együtt."""
         screen = self.screen
-        self._sel_start = (0, 0)
-        self._sel_end = (screen.lines - 1, screen.columns)
+        self._sel_start = (screen.first_line(), 0)
+        self._sel_end = (screen.last_line(), screen.columns)
         self.update()
 
     def contextMenuEvent(self, event):
@@ -575,9 +688,10 @@ class TerminalWidget(QWidget):
             self.select_all()
 
     def _cell_at(self, pos: QPoint) -> tuple[int, int]:
+        """(abszolút sor, oszlop) az egér helyén – a widgeten kívül a szélső sorra igazítva."""
         x = min(max(0, (pos.x() - 2) // self._cw), self.screen.columns)
         y = min(max(0, (pos.y() - 2) // self._ch), self.screen.lines - 1)
-        return (y, x)
+        return (self.screen.top_line() + y, x)
 
     def mousePressEvent(self, event):
         self.setFocus()
@@ -587,12 +701,62 @@ class TerminalWidget(QWidget):
         elif event.button() == Qt.MouseButton.MiddleButton:
             self.paste()
 
+    def mouseDoubleClickEvent(self, event):
+        """Dupla klikk: a szó kijelölése (szóközig), mint a megszokott terminálokban."""
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        line, x = self._cell_at(event.position().toPoint())
+        row = self.screen.line_at(line)
+        if row is None:
+            return
+        text = "".join(row[i].data for i in range(self.screen.columns))
+        if x >= len(text) or text[x].isspace():
+            return
+        start, end = x, x
+        while start > 0 and not text[start - 1].isspace():
+            start -= 1
+        while end < len(text) and not text[end].isspace():
+            end += 1
+        self._sel_start, self._sel_end = (line, start), (line, end)
+        self.update()
+        self._to_selection_clipboard()
+
     def mouseMoveEvent(self, event):
         if self._sel_start is not None and event.buttons() & Qt.MouseButton.LeftButton:
-            self._sel_end = self._cell_at(event.position().toPoint())
+            pos = event.position().toPoint()
+            self._sel_end = self._cell_at(pos)
+            # A widget fölé / alá húzva folyamatosan görget (vissza a teljes előzményig)
+            outside = pos.y() < 0 or pos.y() >= self.height()
+            self._drag_pos = pos if outside else None
+            if outside and not self._drag_timer.isActive():
+                self._drag_timer.start()
+            elif not outside:
+                self._drag_timer.stop()
             self.update()
 
+    def _drag_scroll(self):
+        pos = self._drag_pos
+        if pos is None or self._sel_start is None:
+            self._drag_timer.stop()
+            return
+        # Minél távolabb a széltől, annál gyorsabban
+        if pos.y() < 0:
+            step = 1 + (-pos.y()) // max(1, self._ch)
+        else:
+            step = -(1 + (pos.y() - self.height()) // max(1, self._ch))
+        self.scroll_lines(step)
+        self._sel_end = self._cell_at(pos)
+
+    def _to_selection_clipboard(self):
+        text = self._selected_text()
+        clipboard = QGuiApplication.clipboard()
+        if text and clipboard.supportsSelection():
+            # Linux-szokás: a kijelölés rögtön a kijelölési vágólapra kerül (középső klikk)
+            clipboard.setText(text, clipboard.Mode.Selection)
+
     def mouseReleaseEvent(self, event):
+        self._drag_timer.stop()
+        self._drag_pos = None
         text = self._selected_text() if event.button() == Qt.MouseButton.LeftButton else ""
         clipboard = QGuiApplication.clipboard()
         if text and clipboard.supportsSelection():
@@ -600,12 +764,8 @@ class TerminalWidget(QWidget):
             clipboard.setText(text, clipboard.Mode.Selection)
 
     def wheelEvent(self, event):
-        self._sel_start = self._sel_end = None
-        if event.angleDelta().y() > 0:
-            self.screen.scroll_view(3)
-        else:
-            self.screen.scroll_view(-3)
-        self.update()
+        # A kijelölés megmarad: abszolút sorokhoz kötődik, görgetés után is ugyanott van
+        self.scroll_lines(3 if event.angleDelta().y() > 0 else -3)
 
     def closeEvent(self, event):
         self.stop()

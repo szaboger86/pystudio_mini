@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_ID
-from ui import explain, fonts, local_history, session, view_prefs
+from ui import explain, fonts, indent, local_history, session, view_prefs
 from ui.terminal import available_terminals
 from ui.theme import (
     COLOR_SCHEMES,
@@ -442,6 +442,31 @@ class SettingsDialog(QDialog):
             layout.addWidget(radio)
 
     def _build_appearance_editor(self, page: QWidget, layout: QVBoxLayout) -> None:
+        layout.addWidget(self._create_section_title("Behúzás (Tab)"))
+        layout.addWidget(
+            self._create_description_label(
+                "Egy Tab hány karakterrel vigye beljebb a sort. A Tab mindig szóközöket szúr be; "
+                "több sor kijelölésével a sorokat tolja beljebb, a Shift+Tab kijjebb hozza őket. "
+                "Pythonhoz a 4 a szokásos (PEP 8)."
+            )
+        )
+        for key, (label_text, _suffixes, _default) in indent.GROUPS.items():
+            row = QHBoxLayout()
+            label = QLabel(label_text)
+            label.setObjectName("settingsFieldLabel")
+            spin = QSpinBox()
+            spin.setObjectName("settingsSpinBox")
+            spin.setRange(indent.MIN_WIDTH, indent.MAX_WIDTH)
+            spin.setSuffix(" szóköz")
+            spin.setValue(indent.group_width(key))
+            spin.valueChanged.connect(
+                lambda v, k=key: (indent.set_group_width(k, v), self._on_appearance_changed())
+            )
+            row.addWidget(label)
+            row.addStretch(1)
+            row.addWidget(spin)
+            layout.addLayout(row)
+
         layout.addWidget(self._create_section_title("Láthatatlan karakterek – szóközök, tabulátorok"))
         layout.addWidget(
             self._create_description_label(
@@ -730,6 +755,26 @@ class SettingsDialog(QDialog):
             note.setContentsMargins(26, 0, 0, 4)
             layout.addWidget(note)
 
+        layout.addWidget(self._create_section_title("Modell"))
+        models = {key: label for key, (label, _hint) in explain.MODELS.items()}
+        radios = self._radio_group(page, models, explain.model(),
+                                   lambda key: explain.set_value("explain/model", key))
+        for radio, (_label, hint) in zip(radios, explain.MODELS.values(), strict=True):
+            layout.addWidget(radio)
+            note = self._create_description_label(hint)
+            note.setContentsMargins(26, 0, 0, 4)
+            layout.addWidget(note)
+
+        layout.addWidget(self._create_section_title("Hova mentse a magyarázatokat"))
+        stores = {key: label for key, (label, _hint) in explain.STORE_MODES.items()}
+        radios = self._radio_group(page, stores, explain.store_mode(),
+                                   lambda key: explain.set_value("explain/store", key))
+        for radio, (_label, hint) in zip(radios, explain.STORE_MODES.values(), strict=True):
+            layout.addWidget(radio)
+            note = self._create_description_label(hint)
+            note.setContentsMargins(26, 0, 0, 4)
+            layout.addWidget(note)
+
         layout.addWidget(self._create_section_title("Költség és adatok"))
         layout.addWidget(
             self._create_description_label(
@@ -741,7 +786,9 @@ class SettingsDialog(QDialog):
                 "változik, ugyanarra nem kérdez újra."
             )
         )
-        clear = QPushButton("Megjegyzett magyarázatok törlése")
+        clear = QPushButton("Ezen a gépen megjegyzett magyarázatok törlése")
+        clear.setToolTip("A projektben (.pystudio/explain/) lévőket nem törli – azokat a fájlkezelőben "
+                         "vagy a projektfában törölheted")
         clear.setObjectName("settingsActionButton")
         clear.clicked.connect(lambda: clear.setText(f"Törölve: {explain.clear_cache()} magyarázat"))
         layout.addWidget(clear, alignment=Qt.AlignmentFlag.AlignLeft)
@@ -811,7 +858,8 @@ class SettingsDialog(QDialog):
             self._create_description_label(
                 "A bejelentkezés SSH-kulccsal megy (jelszót a program nem kér): a ~/.ssh/id_ed25519.pub "
                 "tartalmát add hozzá a GitHubon – Settings → SSH and GPG keys → New SSH key "
-                "(Authentication Key) –, és a távoli cím legyen git@github.com:felhasznalo/repo.git."
+                "(Authentication Key) –, és a távoli cím legyen git@github.com:felhasznalo/repo.git. "
+                "A Git panel „GitHubra tétel…” gombja ezt lépésről lépésre végigvezeti."
             )
         )
 
