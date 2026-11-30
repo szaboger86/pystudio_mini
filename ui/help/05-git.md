@@ -30,6 +30,21 @@ egyenként, összehasonlítással. A fejlécben **⇣ Letöltés**.
 Ha a projektnek van távoli tárolója: **⇣ Letöltés** (fetch – csak megnézi),
 **⇣ Frissítés** (pull – a helyi ág előrelép), **⇡ Feltöltés** (push – előtte
 rákérdez; felülírás nincs). Bejelentkezés SSH-kulccsal (`git@github.com:…`).
+
+Ha a projekt még nincs fent: **⇡ GitHubra tétel…** (ha a cím `https://…`:
+**🔑 SSH-ra állítás…**). Varázsló: fent látszik, hol tartasz (✔ kész, ① … hátravan), és
+minden sikeres lépés után magától továbblép:
+
+1. **SSH-kulcs** – ha nincs a gépen, egy gombbal létrehozza.
+2. **Beenged-e a GitHub** – ha nem: *Kulcs másolása*, *GitHub kulcsoldal ↗*
+   (Authentication Key, beillesztés, Add SSH key), *Újra ellenőrzés*. Gépenként egyszer kell.
+3. **Tároló** – *Létrehozás a GitHubon ↗*: kitöltve nyílik meg a böngészőben; ott csak
+   *Create repository* (README nélkül). Amíg erre vár, narancs sáv jelzi: **Nézd meg a
+   böngészőt!** A program magától észreveszi, és a tálcán jelez.
+4. **Összekötés és feltöltés** – a kipipált ágak felmennek.
+
+Másik gépen ugyanez az ablak köti össze a meglévő mappát (ha fent már van tartalom, csak
+letölt – utána **⇣ Frissítés**).
 Beállítások → Git: használom / csak megtekintés / rejtve.
 
 ## Ágváltás nem commitolt változásokkal

@@ -47,7 +47,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ui import ai, git_ops
+from ui import ai, git_ops, github_setup
 from ui.commit_view import ChangesDialog, commit_content
 from ui.git import is_valid_branch_name, local_branches
 from ui.merge_dialog import MergeDialog
@@ -205,7 +205,10 @@ class GitPanel(QWidget):
         self.pull_button.clicked.connect(self.do_pull)
         self.push_button = QPushButton("⇡ Feltöltés")
         self.push_button.clicked.connect(self.do_push)
-        for button in (self.fetch_button, self.pull_button, self.push_button):
+        # Nincs még távoli tároló / nem SSH-s a cím: lépésenkénti ablak (ui/github_setup.py)
+        self.setup_button = QPushButton("⇡ GitHubra tétel…")
+        self.setup_button.clicked.connect(self.open_github_setup)
+        for button in (self.fetch_button, self.pull_button, self.push_button, self.setup_button):
             button.setObjectName("gitRemoteButton")
             remote_buttons.addWidget(button, 1)
         remote_layout.addLayout(remote_buttons)
@@ -346,10 +349,34 @@ class GitPanel(QWidget):
         """A GitHub-sor: minden ág eltérése (↑ csak itt, ↓ csak fent) és a három gomb."""
         remote = git_ops.remote_name(root)
         mode = remote_mode()
-        if remote is None or mode == "hidden":
+        if mode == "hidden":
             self.remote_box.hide()
             return
         self.remote_box.show()
+        busy = self._remote_job is not None
+        url = git_ops.remote_url(root, remote) if remote else ""
+        needs_setup = remote is None or not github_setup.is_ssh_url(url)
+        for button in (self.fetch_button, self.pull_button, self.push_button):
+            button.setVisible(remote is not None)
+        self.setup_button.setVisible(needs_setup)
+        self.setup_button.setEnabled(mode == "on" and not busy)
+        if remote is None:
+            self.setup_button.setText("⇡ GitHubra tétel…")
+            self.setup_button.setToolTip(
+                "Lépésről lépésre: SSH-kulcs, GitHub-belépés, tároló létrehozása (böngészőben), "
+                "összekötés és feltöltés"
+            )
+            self.remote_label.setText("<b>GitHub</b>: ez a projekt még nincs fent")
+            self.remote_label.setToolTip("Nincs távoli tároló (git remote)")
+            if mode == "disabled":
+                self.setup_button.setToolTip("Beállítások → Git → GitHub: „Nem használom”")
+            return
+        if needs_setup:
+            self.setup_button.setText("🔑 SSH-ra állítás…")
+            self.setup_button.setToolTip(
+                f"A cím nem SSH-s ({url}) – a program jelszót nem tud megadni. Az ablak "
+                "ellenőrzi a kulcsot, és átállítja a címet git@github.com:… formára."
+            )
         on_remote = set(git_ops.remote_branches(root, remote))
         parts = []
         for branch in branches:
@@ -365,7 +392,6 @@ class GitPanel(QWidget):
                 parts.append(f"{name} {marks}")
         for branch in sorted(on_remote - set(branches)):
             parts.append(f"<i>{branch}</i> <small>(csak fent)</small>")
-        url = git_ops.remote_url(root, remote)
         self.remote_label.setText(f"<b>GitHub</b> ({remote}): " + "  ·  ".join(parts))
         self.remote_label.setToolTip(
             f"{remote}: {url}\n↑ = itt van, még nincs feltöltve · ↓ = a GitHubon van, itt még nincs\n"
@@ -374,7 +400,6 @@ class GitPanel(QWidget):
 
         current = self.branch
         state = self._remote_state(root, current, remote, on_remote) if current else None
-        busy = self._remote_job is not None
         active = mode == "on" and not busy and current is not None
         self.fetch_button.setEnabled(mode == "on" and not busy)
         self.pull_button.setEnabled(active and state is not None and state[1] > 0)
@@ -416,7 +441,7 @@ class GitPanel(QWidget):
         process.finished.connect(finished)
         self._remote_job = process
         self.remote_label.setText(f"<b>GitHub</b>: {busy_text}")
-        for button in (self.fetch_button, self.pull_button, self.push_button):
+        for button in (self.fetch_button, self.pull_button, self.push_button, self.setup_button):
             button.setEnabled(False)
         process.start()
 
@@ -427,7 +452,24 @@ class GitPanel(QWidget):
         box.setWindowTitle(title)
         box.setText(advice or "A git hibát jelzett.")
         box.setDetailedText(output)
+        setup = None
+        if git_ops.is_auth_error(output) or "repository not found" in output.lower():
+            setup = box.addButton("Beállítás lépésről lépésre…", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Close)
         box.exec()
+        if setup is not None and box.clickedButton() is setup:
+            self.open_github_setup()
+
+    def open_github_setup(self) -> None:
+        """GitHubra tétel / SSH-beállítás ablak (ui/github_setup.py)."""
+        if self.root is None or self._remote_job is not None:
+            return
+        dialog = github_setup.GitHubSetupDialog(self, self.root)
+        dialog.exec()
+        if dialog.changed:
+            self.flash("GitHub: a távoli tároló beállítva")
+            self.after_change("GitHub: a távoli tároló beállítva")
+        self.refresh()
 
     def do_fetch(self) -> None:
         remote = git_ops.remote_name(self.root) if self.root else None
