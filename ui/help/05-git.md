@@ -13,6 +13,13 @@ dolgozol); **jobb oldalt a GitHubon lévők** – csak támpont: `✔ egyezik`, 
 (`+ origin/<ág>` – létrejön a helyi párja). Eltérésnél **ⓘ**: az eltérő commitok
 egyenként, összehasonlítással. A fejlécben **⇣ Letöltés**.
 
+**Ág törlése…** (halvány piros pont az ágmenü alján): jelölőnégyzetekkel egyszerre több
+helyi ág is törölhető. A **jelenlegi ág nem törölhető** – előbb válts át egy másikra.
+Törlés előtt egy megerősítés megmutatja, hány commit veszne el (ami egyik megmaradó
+ágon sincs meg), és külön jelzi a main / preview / dev ágat. **„A GitHubról is
+törölje”** (alapból kikapcsolva): a kijelöltek GitHubon lévő párját is törli
+(`git push --delete`) – ez visszafordíthatatlan.
+
 ## Git panel (bal ikonsor → Git)
 
 - **Cím** (kötelező) + **Leírás**, **Commit** – csak a kipipált fájlok kerülnek bele.

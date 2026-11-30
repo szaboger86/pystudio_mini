@@ -776,6 +776,28 @@ def has_upstream(root: Path, branch: str) -> bool:
     return run_git(root, "rev-parse", "--abbrev-ref", f"{branch}@{{upstream}}")[0]
 
 
+# ------------------------------------------------------------------ ág törlése
+#
+# Ágmenü → Ág törlése…: helyi ág(ak), kérésre a GitHubon lévő párjuk is.
+# A jelenlegi ág nem törölhető (a git sem engedi) – előbb át kell váltani.
+
+
+def lost_commits(root: Path, branch: str, keep_refs: list[str]) -> int | None:
+    """Hány commit érhető el CSAK erről az ágról – vagyis a keep_refs (a megmaradó helyi
+    és távoli ágak) egyikéből sem. Ennyi veszne el a törléssel; None, ha nem számolható."""
+    ok, out = run_git(root, "rev-list", "--count", f"refs/heads/{branch}", "--not", *keep_refs)
+    try:
+        return int(out) if ok else None
+    except ValueError:
+        return None
+
+
+def delete_local_branch(root: Path, branch: str) -> tuple[bool, str]:
+    """Helyi ág törlése. -D: a figyelmeztetést (nem beolvasztott commitok) már a felület
+    megadta, és a felhasználó megerősítette."""
+    return run_git(root, "branch", "-D", branch)
+
+
 # ------------------------------------------------------------------ szinkronizálás
 #
 # ⇅ Szinkronizálás = a projekt MINDEN ága egyszerre (nem csak a jelenlegi):

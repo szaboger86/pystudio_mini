@@ -50,6 +50,7 @@ CHROME: dict[str, dict[str, str]] = {
         "menu-header": "#2980B9",
         "diag-error": "#DA4453",
         "diag-warning": "#F67400",
+        "danger-soft": "#E57373",  # halvány piros: veszélyes menüpont (Ág törlése…)
     },
     "dark": {
         "window-text": "#F0F0F0",
@@ -57,6 +58,7 @@ CHROME: dict[str, dict[str, str]] = {
         "menu-header": "#3DAEE9",
         "diag-error": "#ED5565",
         "diag-warning": "#FDBC4B",
+        "danger-soft": "#EF9A9A",
     },
 }
 
