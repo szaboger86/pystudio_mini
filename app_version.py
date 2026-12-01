@@ -22,5 +22,6 @@ BUILD_INFO = "Fejlesztés alatt - 2026. novembertől"
 
 DEV_STATE = (
     "Aktuális fejlesztési állapot:\n"
-    "Python IDE a VSCode kiváltására (Ruff, venv, git, beépített terminál)"
+    "Python IDE (Ruff, venv, terminál, AI-segédek) – Git és GitHub: ⇅ Szinkronizálás két gép között\n"
+    "További részletek: fejlesztesi-allapot.md"
 )
