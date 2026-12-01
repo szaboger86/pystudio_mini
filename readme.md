@@ -47,6 +47,8 @@ pystudio_mini/
     ├── git_ops.py             # Commit, pillanatkép, áthozás (merge / cherry-pick), stash, visszaállás
     ├── git_panel.py           # Git nézet az oldalsávban
     ├── github_setup.py        # GitHubra tétel: SSH-kulcs, belépés, tároló (böngészőben), feltöltés
+    ├── github_api.py          # GitHub REST: a saját tárolók listája (csak olvasó token), helyi klónok
+    ├── github_clone.py        # Fájl → Projekt letöltése a GitHubról (lista → git clone → megnyitás)
     ├── merge_dialog.py        # Kiválogatás egyesével (cherry-pick) – jelölőnégyzetes commitlista
     ├── conflict_bar.py        # Sárga ütközéssáv a szerkesztő fölött (Elfogad / megszakítás)
     ├── branch_switch_dialog.py # Ágváltás kérdőablak + „Új ág innen…” ablak
@@ -140,6 +142,12 @@ ablak (ui/github_setup.py): SSH-kulcs (ha nincs, létrehozza), GitHub-belépés 
 enged be: kulcs másolása + a GitHub kulcsoldala), tároló létrehozása a kitöltött github.com/new
 oldalon (a program figyeli, mikor jött létre), majd a cím beállítása és a kipipált ágak feltöltése.
 Token / jelszó nem kell. Belépési hibánál a hibaablakból is megnyitható.
+Fájl → Projekt letöltése a GitHubról… (ui/github_clone.py): a GitHubon lévő tárolók listája
+(GET /user/repos egy csak olvasó, fine-grained tokennel – ui/github_api.py; a token
+~/.config/PyStudioMini/github_token, 0600), alapból csak ami a gépen még nincs (a meglévőket a
+projektmappák és szülőik almappáinak git remote-jaiból ismeri fel, máshogy elnevezett mappánál
+is). Kiválasztás → git clone --progress az SSH-címről a megszokott projektmappába (a
+legutóbbi projektek leggyakoribb szülőmappája, átállítható: github/clone_dir) → megnyitás.
 
 
 
