@@ -161,6 +161,12 @@ class MiniIDE(QMainWindow):
         self.open_folder_action.setShortcut(QKeySequence("Ctrl+O"))
         self.open_folder_action.triggered.connect(self.open_folder)
 
+        self.clone_action = QAction("Projekt letöltése a GitHubról…", self)
+        self.clone_action.setToolTip(
+            "A GitHubon lévő tárolóid listájából: ami ezen a gépen még nincs, letölti és megnyitja"
+        )
+        self.clone_action.triggered.connect(self.open_from_github)
+
         self.new_file_action = QAction("Új fájl…", self)
         self.new_file_action.setShortcut(QKeySequence("Ctrl+N"))
         self.new_file_action.triggered.connect(lambda: self.new_file())
@@ -502,6 +508,7 @@ class MiniIDE(QMainWindow):
         file_menu.addSeparator()
         file_menu.addAction(self.open_file_action)
         file_menu.addAction(self.open_folder_action)
+        file_menu.addAction(self.clone_action)
         self.recent_menu = file_menu.addMenu("Legutóbbi projektek")
         self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
         file_menu.addSeparator()
@@ -1028,6 +1035,24 @@ class MiniIDE(QMainWindow):
         for i in range(self.tabs.count()):
             self._apply_tab_info(i)
         self._restart_terminal_if_running()
+
+    def open_from_github(self) -> None:
+        """Fájl → Projekt letöltése a GitHubról… (ui/github_clone.py)."""
+        from ui.github_clone import GitHubCloneDialog
+
+        dialog = GitHubCloneDialog(self, session.recent_projects())
+        dialog.exec()  # hiba esetén „Bezárás” – a sikeresek akkor is megvannak
+        paths = dialog.result_paths
+        if not paths:
+            return
+        for path in paths:
+            session.add_recent_project(path)  # a Legutóbbi projektek között is ott legyen
+        if not dialog.open_after:
+            self._flash("Letöltve: " + ", ".join(p.name for p in paths) + " (Fájl → Legutóbbi projektek)", 6000)
+            return
+        for path in paths:
+            window = self.open_project_folder(path)
+            window._flash(f"Megnyitva: {path.name}")
 
     def open_project_folder(self, folder: Path) -> "MiniIDE":
         """Megnyitja a mappát: ha már nyitva van, oda vált; ha ez az ablak
