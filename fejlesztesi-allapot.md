@@ -1,0 +1,66 @@
+# PyStudio Mini – fejlesztési állapot
+
+Részletes lista arról, mit tud most a program. A Névjegy ablak rövid összefoglalója
+(`app_version.py` → `DEV_STATE`) erre a fájlra hivatkozik. Bővebben: Súgó → Témakörök
+(Shift+F1) és a `readme.md` (a kód felépítése).
+
+Utolsó frissítés: 2026. december 1. – 0.7.1
+
+## Cél
+
+Python IDE a VS Code kiváltására, magyar felülettel, Debian / KDE alatt. Két gép (ThinkPad,
+LOQ) között is ott folytatható a munka, ahol abbahagytad – GitHubon keresztül.
+
+## Szerkesztő
+
+- Szintaxiskiemelés (Python, Markdown), Breeze sötét / világos téma
+- Kódkiegészítés és súgó rámutatáskor (jedi), zárójel-párosítás, minimap
+- Keresés / csere (fájlban és a projektben), ugrás sorra
+- Tab-beállítás, láthatatlan karakterek, nagyítás (Ctrl+görgő)
+- Visszavonás leírással, helyi előzmények (a gittől függetlenül), összeomlás utáni visszaállítás
+- Beépített kódbetűk (Source Code Pro)
+
+## Futtatás és eszközök
+
+- Futtatás a beépített terminálban (fejléc: mi fut, hol; kilépési kód), venv-kezelés
+- Ruff: ellenőrzés és formázás, ErrorLens (hiba a sor végén), Problémák panel
+- Markdown / HTML élő előnézet
+- Beépített terminál (görgetés, másolás / beillesztés, gyorsmenü)
+
+## ✨ AI-segédek (Claude)
+
+- Commit-üzenet javaslat a kipipált változásokból
+- Ellenőrzés commit előtt (aktív fájl vagy a teljes változás) – csak rámutat
+- Hiba / kód magyarázata, mentés a projektbe (`.pystudio/explain`), modellválasztás
+
+## Git
+
+- Állapotsor: ág, módosított / új / ütköző fájlok, ↑ ↓ a GitHubhoz képest
+- Git panel: commit (cím + leírás), pillanatkép, változások különbséggel
+- Ágak útja: dev → preview → main, áthozás (merge) és kiválogatás (cherry-pick);
+  az `app_version.py` ágonként saját (csatorna, verzió)
+- Ágmenü: helyi | GitHub oszlop, eltérő commitok összehasonlítása, ág törlése
+- Ütközések feloldása a szerkesztőben, visszavonás, visszaállás mentő ággal (`mentes/…`)
+
+## GitHub – két gép között
+
+- **⇅ Szinkronizálás**: a projekt minden ága egy gombbal – ami fent újabb, lejön, ami itt
+  újabb, felmegy; ha mindkét gépen változott, beolvasztja (felülírás nincs)
+- Projekt megnyitásakor csendes ránézés a GitHubra (a gombon ↓ / ↑ jelzés)
+- **GitHubra tétel** varázsló: SSH-kulcs, belépés, tároló létrehozása (böngészőben), feltöltés
+- **Projekt letöltése a GitHubról**: tárolólista (csak olvasó token), több projekt egyszerre,
+  célmappa, megnyitás letöltés után; össze nem kötött helyi példány összekötése
+- GitHub-folyamatjelző az állapotsoron (csík vagy Knight Rider fénycsík)
+
+## Csomagolás
+
+- Csomagkészítő varázsló: deb / rpm / Arch / Flatpak (projektből vagy git-ágból)
+- Saját .deb: `bash packaging/deb/build_deb.sh` (a Ruff a csomagban)
+
+## Súgó
+
+- Súgó → Témakörök (Shift+F1), Jelek és rövidítések (F1)
+
+## Tervben / ötletek
+
+- preview ág csatornája „Előzetes verzió” (ha kell – egy sor a preview `app_version.py`-ban)
