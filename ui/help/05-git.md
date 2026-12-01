@@ -71,6 +71,30 @@ Másik gépen ugyanez az ablak köti össze a meglévő mappát (ha fent már va
 letölt – utána **⇣ Frissítés**).
 Beállítások → Git: használom / csak megtekintés / rejtve.
 
+## Projekt letöltése a GitHubról
+
+Ha az egyik gépen új projektet kezdtél és feltöltötted (**⇡ GitHubra tétel…**), a másik
+gépen: **Fájl → Projekt letöltése a GitHubról…**. A lista a GitHubon lévő összes
+tárolódat mutatja; alapból csak azokat, amelyek **ezen a gépen még nincsenek meg**
+(a meglévők mellett `✔` és a mappájuk – ott a gomb: *Megnyitás*). Kiválasztod,
+**⇣ Letöltés és megnyitás** – a projekt a megszokott mappába kerül (pl.
+`~/Projects-helyi/`; *Másik mappa…*-val átállítható, megjegyzi), és rögtön megnyílik.
+Utána a **⇅ Szinkronizálás** ugyanúgy működik, mint a többinél.
+
+Ha a gépen már van egy azonos nevű, de a GitHubbal **össze nem kötött** példány (pl. a
+projektet régebben mindkét gépen külön kezdted), a listában `⚠ … – nincs összekötve`
+áll, a gomb pedig **⇄ Összekötés és megnyitás**: beállítja a GitHub-címet és letölti a
+GitHub állapotát – a helyi ágakhoz, fájlokhoz nem nyúl. Utána a **⇅ Szinkronizálás**
+hozza egyformára (ahol mindkét helyen változott, beolvasztja). Tipp: a csak itt lévő,
+régi ágakat előtte érdemes törölni (ágmenü → Ág törlése…), különben a Szinkronizálás
+feltölti őket.
+
+Első használatkor a program egy **csak olvasó tokent** kér (a privát tárolók listáját a
+GitHub csak így adja ki): *Token létrehozása ↗* – a GitHub oldala kitöltve nyílik –,
+ott *Repository access: All repositories*, *Generate token*, a `github_pat_…` szöveget
+beilleszted. Gépenként egyszer kell; írni, törölni nem tud. A lista ⚙ menüjében
+cserélhető, törölhető. A letöltés maga az SSH-kulccsal megy.
+
 ## Ágváltás nem commitolt változásokkal
 
 Alapból VS Code-szerűen: a változások jönnek az új ágra; ütközésnél kérdez

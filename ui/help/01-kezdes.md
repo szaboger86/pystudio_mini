@@ -9,6 +9,8 @@ csomagkészítés és célzott AI-segédek.
 - **Fájl → Mappa megnyitása** (Ctrl+O): a mappa lesz a projekt. Projektenként egy ablak
   nyílik; több projekt egyszerre is nyitva lehet.
 - **Fájl → Fájl megnyitása** (Ctrl+Shift+O): egyetlen fájl, projekt nélkül is.
+- **Fájl → Projekt letöltése a GitHubról…**: a másik gépen elkezdett projekt ide is
+  átkerül – lásd [Git és GitHub](help:git).
 - Indításkor a legutóbbi munkamenet (nyitott fájlok, fülek) visszaáll – Beállítások → Általános.
 
 ## A képernyő részei
