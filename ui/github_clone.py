@@ -7,17 +7,24 @@ Fájl → Projekt letöltése a GitHubról… – a GitHubon lévő tárolók li
     ┌ Projekt letöltése a GitHubról ─────────────────────────────────────────┐
     │ [ Szűrés…                         ] ☑ Csak ami itt még nincs  [↻] [⚙ ▾] │
     │  Név                    Láthatóság  Módosítva   Ezen a gépen           │
-    │  Build-GUI              privát      tegnap      —                       │
-    │  pystudio_mini          privát      ma          ✔ ~/Projects-helyi/…   │
-    │ Hova: ~/Projects-helyi/Build-GUI                     [Másik mappa…]     │
-    │ ▒▒▒▒▒▒ letöltés 45%                                                     │
-    │                                   [Mégse]  [⇣ Letöltés és megnyitás]    │
+    │  ☑ Build-GUI            nyilvános   tegnap      —                       │
+    │  ☑ Filmek-Adatbazis     nyilvános   ma          ⚠ … nincs összekötve    │
+    │    pystudio_mini        nyilvános   ma          ✔ ~/Projects-helyi/…   │
+    │ Hova: [ ~/Projects-helyi                         ] [Tallózás…]         │
+    │ → ~/Projects-helyi/Build-GUI                                           │
+    │ ☑ Összes kijelölése              ☑ Megnyitás letöltés után             │
+    │ ▒▒▒▒▒▒ 1/2: Letöltés: Build-GUI…  letöltés 45%                          │
+    │                                   [Mégse]  [⇣ Letöltés (2)]             │
     └────────────────────────────────────────────────────────────────────────┘
 
 Első használatkor (nincs token) előbb a token-oldal jön: lépések, „Token létrehozása ↗”
 (a GitHub oldala előre kitöltve), beillesztés, mentés. A token csak a listához kell;
 a letöltés (git clone) SSH-kulccsal megy, a címe git@github.com:… lesz – így utána a
-⇅ Szinkronizálás rögtön működik. Ami már megvan a gépen, annál a gomb: Megnyitás.
+⇅ Szinkronizálás rögtön működik.
+
+Több tároló is kipipálható (Összes kijelölése): egymás után töltődnek le; ami a gépen
+már megvan, nem pipálható (dupla kattintás: megnyitás). Azonos nevű, de GitHub-cím
+nélküli helyi tárolónál letöltés helyett összekötés (remote + fetch).
 """
 
 from __future__ import annotations
@@ -28,8 +35,10 @@ from pathlib import Path
 from PySide6.QtCore import QProcess, QProcessEnvironment, Qt
 from PySide6.QtWidgets import (
     QCheckBox,
+    QCompleter,
     QDialog,
     QFileDialog,
+    QFileSystemModel,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -53,6 +62,7 @@ from ui.theme import color
 
 REPO_ROLE = Qt.ItemDataRole.UserRole
 CLONE_DIR_KEY = "github/clone_dir"
+OPEN_AFTER_KEY = "github/open_after_clone"
 TOKEN_PAGE, LIST_PAGE = 0, 1
 
 
@@ -63,8 +73,13 @@ def _tilde(path: Path) -> str:
         return str(path)
 
 
+def _expand(text: str) -> Path:
+    return Path(text.strip()).expanduser()
+
+
 class GitHubCloneDialog(QDialog):
-    """Eredmény: self.result_path – a letöltött (vagy már meglévő) projekt mappája."""
+    """Eredmény: self.result_paths – a letöltött / összekötött projektek mappái;
+    self.open_after – meg kell-e nyitni őket (alul a jelölőnégyzet)."""
 
     SCOPE_HINT = (
         "Hiányzik egy tároló? A token csak azokat látja, amiket létrehozáskor megadtál. "
@@ -74,19 +89,24 @@ class GitHubCloneDialog(QDialog):
 
     def __init__(self, parent: QWidget | None, recent: list[Path]) -> None:
         super().__init__(parent)
-        self.result_path: Path | None = None
+        self.result_paths: list[Path] = []
+        self.open_after = True
         self.repos: list[github_api.Repo] = []
         self._recent = recent
         self._local: dict[str, Path] = {}
         self._unlinked: dict[str, Path] = {}  # azonos nevű helyi tároló GitHub-cím nélkül
+        self._checked: set[str] = set()  # kipipált tárolók (kulcs) – szűrésen át is megmarad
         self._me = ""  # a leggyakoribb tulajdonos (a saját tárolóknál nem írjuk ki)
         self._job: QProcess | None = None
         self._fetcher: github_api.RepoFetcher | None = None
+        self._queue: list[github_api.Repo] = []
+        self._queue_total = 0
+        self._errors: list[str] = []
         saved = str(app_settings().value(CLONE_DIR_KEY, ""))
         self.clone_dir = Path(saved) if saved and Path(saved).is_dir() else github_api.default_clone_dir(recent)
 
         self.setWindowTitle("Projekt letöltése a GitHubról")
-        self.resize(760, 540)
+        self.resize(780, 580)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 12)
         layout.setSpacing(8)
@@ -111,7 +131,7 @@ class GitHubCloneDialog(QDialog):
         buttons.addStretch(1)
         self.cancel_button = QPushButton("Mégse")
         self.cancel_button.clicked.connect(self.reject)
-        self.ok_button = QPushButton("⇣ Letöltés és megnyitás")
+        self.ok_button = QPushButton("⇣ Letöltés")
         self.ok_button.setDefault(True)
         self.ok_button.clicked.connect(self._accept_selected)
         buttons.addWidget(self.cancel_button)
@@ -204,6 +224,7 @@ class GitHubCloneDialog(QDialog):
         self.token_edit.clear()
         self._show_list()
 
+
     # ------------------------------------------------------------ lista oldal
 
     def _build_list_page(self) -> QWidget:
@@ -244,11 +265,11 @@ class GitHubCloneDialog(QDialog):
         self.tree.setHeaderLabels(["Név", "Láthatóság", "Módosítva", "Ezen a gépen"])
         header = self.tree.header()
         header.setStretchLastSection(True)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        for col in range(3):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.currentItemChanged.connect(lambda *_a: self._update_target())
-        self.tree.itemDoubleClicked.connect(lambda *_a: self._accept_selected())
+        self.tree.itemChanged.connect(self._item_changed)
+        self.tree.itemDoubleClicked.connect(self._double_clicked)
         box.addWidget(self.tree, 1)
         # A leggyakoribb félreállítás: a token csak kiválasztott / nyilvános tárolókat lát
         self.scope_hint = QLabel(self.SCOPE_HINT)
@@ -258,16 +279,40 @@ class GitHubCloneDialog(QDialog):
         self.scope_hint.linkActivated.connect(open_url)
         box.addWidget(self.scope_hint)
 
+        # Hova: mindig látszik és szerkeszthető (kiegészítéssel); Tallózás… ugyanide ír
         dest = QHBoxLayout()
+        dest.addWidget(QLabel("Hova:"))
+        self.dir_edit = QLineEdit(_tilde(self.clone_dir))
+        self.dir_edit.setToolTip("Ebbe a mappába kerülnek a letöltött projektek (megjegyzi). "
+                                 "Ha még nincs ilyen mappa, letöltéskor létrejön.")
+        model = QFileSystemModel(self.dir_edit)
+        model.setFilter(model.filter() & ~model.filter().Files)
+        model.setRootPath(str(Path.home()))
+        completer = QCompleter(model, self.dir_edit)
+        self.dir_edit.setCompleter(completer)
+        self.dir_edit.textEdited.connect(self._dir_edited)
+        self.dir_button = QPushButton("Tallózás…")
+        self.dir_button.clicked.connect(self._choose_dir)
+        dest.addWidget(self.dir_edit, 1)
+        dest.addWidget(self.dir_button)
+        box.addLayout(dest)
         self.dest_label = QLabel()
         self.dest_label.setTextFormat(Qt.TextFormat.RichText)
         self.dest_label.setWordWrap(True)
-        self.dir_button = QPushButton("Másik mappa…")
-        self.dir_button.setToolTip("Melyik mappába kerüljenek a letöltött projektek (megjegyzi)")
-        self.dir_button.clicked.connect(self._choose_dir)
-        dest.addWidget(self.dest_label, 1)
-        dest.addWidget(self.dir_button)
-        box.addLayout(dest)
+        box.addWidget(self.dest_label)
+
+        bottom = QHBoxLayout()
+        self.all_check = QCheckBox("Összes kijelölése")
+        self.all_check.setToolTip("A listában látható összes letölthető / összeköthető tároló")
+        self.all_check.clicked.connect(self._select_all)
+        self.open_check = QCheckBox("Megnyitás letöltés után")
+        self.open_check.setToolTip("Bekapcsolva a letöltött projektek meg is nyílnak (projektenként egy ablak)")
+        self.open_check.setChecked(str(app_settings().value(OPEN_AFTER_KEY, "true")) == "true")
+        self.open_check.toggled.connect(lambda on: app_settings().setValue(OPEN_AFTER_KEY, "true" if on else "false"))
+        bottom.addWidget(self.all_check)
+        bottom.addStretch(1)
+        bottom.addWidget(self.open_check)
+        box.addLayout(bottom)
         return page
 
     def _show_list(self) -> None:
@@ -276,13 +321,18 @@ class GitHubCloneDialog(QDialog):
             self._show_token_page()
             return
         self.stack.setCurrentIndex(LIST_PAGE)
-        self.ok_button.setText("⇣ Letöltés és megnyitás")
         self.ok_button.setEnabled(False)
         self._busy("A tárolók listája a GitHubról…")
         # Szülő nélkül: ha közben bezárják az ablakot, a háttérszál még biztonságosan jelezhet
         self._fetcher = github_api.RepoFetcher()
         self._fetcher.finished.connect(self._listed)
         self._fetcher.start(token)
+
+    def _scan_local(self) -> None:
+        folders = [self.clone_dir, *self._recent, *(p.parent for p in self._recent)]
+        folders = list(dict.fromkeys(folders))
+        self._local = github_api.local_clones(folders)
+        self._unlinked = github_api.local_unlinked(folders)
 
     def _listed(self, repos, error: str, auth_error: bool) -> None:
         self._fetcher = None
@@ -297,22 +347,17 @@ class GitHubCloneDialog(QDialog):
         self.repos = repos
         # Csak nyilvános jött vissza: a token szinte biztosan „Public repositories” beállítású
         if repos and not any(r.private for r in repos):
-            self.scope_hint.setText(
-                f"<span style='color:{color('diag-error').name()}'><b>A token csak a nyilvános "
-                "tárolóidat látja</b> – a privátok hiányoznak a listából.</span> Javítás: ⚙ → "
-                "<b>Token cseréje…</b>, és az új tokennél <i>Repository access</i>: <b>All "
-                "repositories</b> (alapból a <i>Public repositories</i> van kijelölve)."
-            )
+            self.scope_hint.setText(self.SCOPE_HINT + "<br><i>Most minden látható tároló nyilvános – "
+                                    "ha van privát is, és nem látszik, a token csak a nyilvánosakat "
+                                    "látja (⚙ → Token cseréje…, Repository access: All repositories).</i>")
         else:
             self.scope_hint.setText(self.SCOPE_HINT)
         owners = Counter(r.owner.lower() for r in repos)
         self._me = owners.most_common(1)[0][0] if owners else ""
-        folders = [self.clone_dir, *self._recent, *(p.parent for p in self._recent)]
-        folders = list(dict.fromkeys(folders))
-        self._local = github_api.local_clones(folders)
-        self._unlinked = github_api.local_unlinked(folders)
+        self._scan_local()
+        self._checked &= {r.key for r in repos if self._actionable(r)}
         # Ha van olyan, ami még nincs a gépen: alapból csak azokat mutatja
-        missing = [r for r in repos if r.key not in self._local]  # az össze nem kötött is ide tartozik
+        missing = [r for r in repos if r.key not in self._local]
         self.missing_check.blockSignals(True)
         self.missing_check.setChecked(bool(missing))
         self.missing_check.setText(f"Csak ami itt még nincs ({len(missing)})")
@@ -324,7 +369,13 @@ class GitHubCloneDialog(QDialog):
             return None
         return self._unlinked.get(repo.name.lower())
 
+    def _actionable(self, repo: github_api.Repo) -> bool:
+        """Letölthető vagy összeköthető (ami már össze van kötve, az nem)."""
+        return repo.key not in self._local
+
     def _fill(self, *_args) -> None:
+        current = self._selected()
+        self.tree.blockSignals(True)
         self.tree.clear()
         needle = self.filter_edit.text().strip().lower()
         only_missing = self.missing_check.isChecked()
@@ -351,19 +402,72 @@ class GitHubCloneDialog(QDialog):
             for col in range(4):
                 item.setToolTip(col, tip)
             if here is not None:
+                # Már megvan: nem pipálható (dupla kattintás: megnyitás)
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
                 for col in range(4):
                     item.setForeground(col, dim)
-            elif unlinked is not None:
-                item.setForeground(3, color("diag-warning"))
-                item.setToolTip(3, "Ezen a gépen van egy példánya, de nincs összekötve a GitHubbal")
+                item.setToolTip(0, tip + "\nMár megvan ezen a gépen – dupla kattintás: megnyitás")
+            else:
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(0, Qt.CheckState.Checked if repo.key in self._checked
+                                   else Qt.CheckState.Unchecked)
+                if unlinked is not None:
+                    item.setForeground(3, color("diag-warning"))
+                    item.setToolTip(3, "Ezen a gépen van egy példánya, de nincs összekötve a GitHubbal")
             self.tree.addTopLevelItem(item)
-        if self.tree.topLevelItemCount():
+            if current is not None and repo.key == current.key:
+                self.tree.setCurrentItem(item)
+        if self.tree.currentItem() is None and self.tree.topLevelItemCount():
             self.tree.setCurrentItem(self.tree.topLevelItem(0))
+        self.tree.blockSignals(False)
         self._update_target()
 
+    def _visible_actionable(self) -> list[github_api.Repo]:
+        repos = []
+        for i in range(self.tree.topLevelItemCount()):
+            repo = self.tree.topLevelItem(i).data(0, REPO_ROLE)
+            if self._actionable(repo):
+                repos.append(repo)
+        return repos
+
+    def _item_changed(self, item: QTreeWidgetItem, column: int) -> None:
+        if column != 0:
+            return
+        repo = item.data(0, REPO_ROLE)
+        if item.checkState(0) == Qt.CheckState.Checked:
+            self._checked.add(repo.key)
+        else:
+            self._checked.discard(repo.key)
+        self._update_target()
+
+    def _select_all(self, on: bool) -> None:
+        keys = {r.key for r in self._visible_actionable()}
+        self._checked = (self._checked | keys) if on else (self._checked - keys)
+        self._fill()
+
+    def _double_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
+        repo = item.data(0, REPO_ROLE)
+        here = self._local.get(repo.key)
+        if here is not None and self._job is None:
+            self.result_paths = [here]
+            self.open_after = True
+            self.accept()
+        elif self._actionable(repo):
+            item.setCheckState(0, Qt.CheckState.Unchecked if item.checkState(0) == Qt.CheckState.Checked
+                               else Qt.CheckState.Checked)
+
     def _selected(self) -> github_api.Repo | None:
-        item = self.tree.currentItem()
+        item = self.tree.currentItem() if hasattr(self, "tree") else None
         return item.data(0, REPO_ROLE) if item is not None else None
+
+    def _chosen(self) -> list[github_api.Repo]:
+        """A kipipáltak (a lista sorrendjében); ha nincs pipa: a kijelölt sor, ha letölthető."""
+        chosen = [r for r in self.repos if r.key in self._checked and self._actionable(r)]
+        if not chosen:
+            repo = self._selected()
+            if repo is not None and self._actionable(repo):
+                chosen = [repo]
+        return chosen
 
     def _target_for(self, repo: github_api.Repo) -> Path:
         return self.clone_dir / repo.name
@@ -371,50 +475,77 @@ class GitHubCloneDialog(QDialog):
     def _update_target(self) -> None:
         if self.stack.currentIndex() != LIST_PAGE:
             return
-        repo = self._selected()
         busy = self._job is not None or self._fetcher is not None
-        if repo is None:
-            self.dest_label.setText(f"Hova: <b>{_tilde(self.clone_dir)}</b>/…" if self.repos
-                                    else ("Nincs találat." if self.tree.topLevelItemCount() == 0 and self.repos
-                                          else ""))
-            self.ok_button.setEnabled(False)
+        visible = self._visible_actionable()
+        checked_visible = [r for r in visible if r.key in self._checked]
+        self.all_check.setEnabled(bool(visible) and not busy)
+        self.all_check.setText(f"Összes kijelölése ({len(visible)})" if visible else "Összes kijelölése")
+        self.all_check.setCheckState(
+            Qt.CheckState.Checked if visible and len(checked_visible) == len(visible)
+            else Qt.CheckState.PartiallyChecked if checked_visible else Qt.CheckState.Unchecked
+        )
+        chosen = self._chosen()
+        current = self._selected()
+        if not chosen:
+            here = self._local.get(current.key) if current is not None else None
+            if here is not None:
+                self.dest_label.setText(f"A kijelölt <b>{current.name}</b> már megvan ezen a gépen: "
+                                        f"{_tilde(here)} – dupla kattintás: megnyitás.")
+                self.ok_button.setText("Megnyitás")
+                self.ok_button.setEnabled(not busy)
+            else:
+                self.dest_label.setText("Pipáld ki, mit szeretnél letölteni." if self.repos else "")
+                self.ok_button.setText("⇣ Letöltés")
+                self.ok_button.setEnabled(False)
             return
-        here = self._local.get(repo.key)
-        if here is not None:
-            self.dest_label.setText(f"Már megvan ezen a gépen: <b>{_tilde(here)}</b>")
-            self.ok_button.setText("Megnyitás")
-            self.ok_button.setEnabled(not busy)
-            return
-        unlinked = self._unlinked_for(repo)
-        if unlinked is not None:
-            self.dest_label.setText(
-                f"Ezen a gépen már van egy példánya: <b>{_tilde(unlinked)}</b>, de nincs összekötve a "
-                "GitHubbal. <b>Összekötés</b>: beállítja a GitHub-címet és letölti a GitHub állapotát – "
-                "a helyi ágakhoz, fájlokhoz nem nyúl. Utána a Git panelen a <b>⇅ Szinkronizálás</b> hozza "
-                "egyformára (ha mindkét helyen változott, beolvasztja; felülírás nincs)."
+        links = [r for r in chosen if self._unlinked_for(r) is not None]
+        clones = [r for r in chosen if r not in links]
+        blocked = [r for r in clones if self._target_for(r).exists()]
+        parts = []
+        if clones:
+            names = ", ".join(r.name for r in clones[:4]) + (f" és még {len(clones) - 4}" if len(clones) > 4 else "")
+            parts.append(f"Letöltés ide: <b>{_tilde(self.clone_dir)}/</b> – {names}")
+        if links:
+            parts.append(
+                "Összekötés (már megvan itt, GitHub-cím nélkül): " + ", ".join(
+                    f"<b>{_tilde(self._unlinked_for(r))}</b>" for r in links)
+                + " – beállítja a GitHub-címet és letölti az állapotát, a helyi ágakhoz nem nyúl; utána "
+                "⇅ Szinkronizálás."
             )
-            self.ok_button.setText("⇄ Összekötés és megnyitás")
-            self.ok_button.setEnabled(not busy)
-            return
-        target = self._target_for(repo)
-        self.ok_button.setText("⇣ Letöltés és megnyitás")
-        if target.exists():
-            self.dest_label.setText(
-                f"<span style='color:{color('diag-error').name()}'>A(z) <b>{_tilde(target)}</b> mappa "
-                "már létezik (de nem ez a tároló) – válassz másik mappát.</span>"
-            )
-            self.ok_button.setEnabled(False)
-            return
-        self.dest_label.setText(f"Hova: <b>{_tilde(target)}</b>")
-        self.ok_button.setEnabled(not busy)
+        if blocked:
+            parts.append(f"<span style='color:{color('diag-error').name()}'>Már létezik ilyen nevű mappa "
+                         "(nem ez a tároló): " + ", ".join(_tilde(self._target_for(r)) for r in blocked)
+                         + " – ezeket kihagyja; válassz másik célmappát.</span>")
+        self.dest_label.setText("<br>".join(parts))
+        # Vegyes esetben is rövid felirat (a részleteket a fenti sor írja ki)
+        verb = "⇄ Összekötés" if links and not clones else "⇣ Letöltés"
+        runnable = len(chosen) - len(blocked)
+        self.ok_button.setText(f"{verb} ({runnable})" if len(chosen) > 1 else verb)
+        self.ok_button.setEnabled(not busy and runnable > 0)
+
+    def _set_clone_dir(self, path: Path, update_edit: bool) -> None:
+        self.clone_dir = path
+        if update_edit:
+            self.dir_edit.setText(_tilde(path))
+        if path.is_dir():
+            app_settings().setValue(CLONE_DIR_KEY, str(path))
+        self._scan_local()
+        self._fill()
+
+    def _dir_edited(self, text: str) -> None:
+        if text.strip():
+            self._set_clone_dir(_expand(text), update_edit=False)
 
     def _choose_dir(self) -> None:
-        chosen = QFileDialog.getExistingDirectory(self, "Hova kerüljenek a projektek?", str(self.clone_dir))
+        start = self.clone_dir if self.clone_dir.is_dir() else Path.home()
+        # Saját (Qt-s) választó: a rendszeré (KDE / portál) néha nem a kijelölt mappát adja
+        # vissza, vagy üreset – így biztosan az kerül a Hova: mezőbe, amit kiválasztottál
+        chosen = QFileDialog.getExistingDirectory(
+            self, "Hova kerüljenek a projektek?", str(start),
+            QFileDialog.Option.ShowDirsOnly | QFileDialog.Option.DontUseNativeDialog,
+        )
         if chosen:
-            self.clone_dir = Path(chosen)
-            app_settings().setValue(CLONE_DIR_KEY, str(self.clone_dir))
-            self._local.update(github_api.local_clones([self.clone_dir]))
-            self._fill()
+            self._set_clone_dir(Path(chosen), update_edit=True)
 
     def _delete_token(self) -> None:
         github_api.delete_token()
@@ -428,39 +559,67 @@ class GitHubCloneDialog(QDialog):
         if self.stack.currentIndex() == TOKEN_PAGE:
             self._save_token()
             return
-        repo = self._selected()
-        if repo is None or self._job is not None:
+        if self._job is not None:
             return
-        here = self._local.get(repo.key)
-        if here is not None:
-            self.result_path = here
-            self.accept()
+        chosen = self._chosen()
+        if not chosen:
+            current = self._selected()
+            here = self._local.get(current.key) if current is not None else None
+            if here is not None:
+                self.result_paths = [here]
+                self.open_after = True
+                self.accept()
             return
+        self._queue = [r for r in chosen
+                       if self._unlinked_for(r) is not None or not self._target_for(r).exists()]
+        self._queue_total = len(self._queue)
+        self._errors = []
+        self.result_paths = []
+        self.open_after = self.open_check.isChecked()
+        self.clone_dir.mkdir(parents=True, exist_ok=True)
+        app_settings().setValue(CLONE_DIR_KEY, str(self.clone_dir))
+        self._next_in_queue()
+
+    def _next_in_queue(self) -> None:
+        if not self._queue:
+            self._queue_done()
+            return
+        repo = self._queue.pop(0)
+        step = f"{self._queue_total - len(self._queue)}/{self._queue_total}: " if self._queue_total > 1 else ""
         unlinked = self._unlinked_for(repo)
         if unlinked is not None:
-            self._link(repo, unlinked)
-            return
-        target = self._target_for(repo)
-        if target.exists():
-            return
-        app_settings().setValue(CLONE_DIR_KEY, str(self.clone_dir))
-        self._clone(repo, target)
+            ok, names = run_git(unlinked, "remote")
+            remote = "origin" if "origin" not in names.split() else "github"
+            ok, out = run_git(unlinked, "remote", "add", remote, repo.ssh_url)
+            if not ok:
+                self._errors.append(f"{repo.name}: {out}")
+                self._next_in_queue()
+                return
+            self._run_git(["-C", str(unlinked), "fetch", "--progress", "--prune", remote],
+                          f"{step}Összekötés: {repo.name} – letöltés…", repo, unlinked)
+        else:
+            target = self._target_for(repo)
+            self._run_git(["clone", "--progress", repo.ssh_url, str(target)],
+                          f"{step}Letöltés: {repo.name}…", repo, target)
 
-    def _link(self, repo: github_api.Repo, folder: Path) -> None:
-        """Meglévő, össze nem kötött helyi tároló: GitHub-cím (origin) + letöltés (fetch)."""
-        ok, names = run_git(folder, "remote")
-        remote = "origin" if "origin" not in names.split() else "github"
-        ok, out = run_git(folder, "remote", "add", remote, repo.ssh_url)
-        if not ok:
-            self.dest_label.setText(f"<span style='color:{color('diag-error').name()}'>{out}</span>")
+    def _queue_done(self) -> None:
+        self._scan_local()
+        self._checked -= {k for k in self._checked if k in self._local}
+        if not self._errors:
+            self.accept()
             return
-        self._run_git(["-C", str(folder), "fetch", "--progress", "--prune", remote],
-                      f"Összekötés: {repo.full_name} – letöltés…", folder)
+        # Hiba esetén nyitva marad: a sikeresek kikerültek, a hibák láthatók
+        self._fill()
+        red = color("diag-error").name()
+        done = f"Kész: {len(self.result_paths)}. " if self.result_paths else ""
+        self.dest_label.setText(
+            f"{done}<span style='color:{red}'>Nem sikerült:</span><br>" + "<br>".join(self._errors)
+            + ("<br>A sikeresek a Bezárás / Mégse után is megmaradnak." if self.result_paths else "")
+        )
+        if self.result_paths:
+            self.cancel_button.setText("Bezárás")
 
-    def _clone(self, repo: github_api.Repo, target: Path) -> None:
-        self._run_git(["clone", "--progress", repo.ssh_url, str(target)], f"Letöltés: {repo.full_name}…", target)
-
-    def _run_git(self, args: list[str], label: str, result: Path) -> None:
+    def _run_git(self, args: list[str], label: str, repo: github_api.Repo, result: Path) -> None:
         process = QProcess(self)
         env = QProcessEnvironment.systemEnvironment()
         for key, value in git_ops.REMOTE_ENV.items():
@@ -485,17 +644,16 @@ class GitHubCloneDialog(QDialog):
             output = git_ops.strip_progress(b"".join(chunks).decode("utf-8", "replace"))
             self._job = None
             process.deleteLater()
-            self._busy(None)
             if code == 0:
-                self.result_path = result
-                self.accept()
-                return
-            advice = git_ops.explain_remote_error(output)
-            self.dest_label.setText(
-                f"<span style='color:{color('diag-error').name()}'>Nem sikerült. "
-                f"{advice}</span><br><small>{output}</small>"
-            )
-            self._update_target()
+                self.result_paths.append(result)
+            else:
+                advice = git_ops.explain_remote_error(output)
+                self._errors.append(f"<b>{repo.name}</b>: {advice or output.splitlines()[-1] if output else '?'}")
+            if self._queue:
+                self._next_in_queue()
+            else:
+                self._busy(None)
+                self._queue_done()
 
         process.readyReadStandardOutput.connect(read_output)
         process.finished.connect(finished)
@@ -515,13 +673,15 @@ class GitHubCloneDialog(QDialog):
             self.busy_bar.stop()
             self.busy_box.hide()
         busy = text is not None
-        for widget in (self.filter_edit, self.missing_check, self.tree, self.dir_button, self.token_button):
+        for widget in (self.filter_edit, self.missing_check, self.tree, self.dir_edit, self.dir_button,
+                       self.token_button, self.all_check, self.open_check):
             widget.setEnabled(not busy)
         self._update_target()
         if busy:
             self.ok_button.setEnabled(False)
 
     def _stop(self, *_args) -> None:
+        self._queue = []
         if self._job is not None:
             self._job.blockSignals(True)
             self._job.kill()

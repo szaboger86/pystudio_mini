@@ -1041,9 +1041,18 @@ class MiniIDE(QMainWindow):
         from ui.github_clone import GitHubCloneDialog
 
         dialog = GitHubCloneDialog(self, session.recent_projects())
-        if dialog.exec() and dialog.result_path is not None:
-            window = self.open_project_folder(dialog.result_path)
-            window._flash(f"Megnyitva: {dialog.result_path.name}")
+        dialog.exec()  # hiba esetén „Bezárás” – a sikeresek akkor is megvannak
+        paths = dialog.result_paths
+        if not paths:
+            return
+        for path in paths:
+            session.add_recent_project(path)  # a Legutóbbi projektek között is ott legyen
+        if not dialog.open_after:
+            self._flash("Letöltve: " + ", ".join(p.name for p in paths) + " (Fájl → Legutóbbi projektek)", 6000)
+            return
+        for path in paths:
+            window = self.open_project_folder(path)
+            window._flash(f"Megnyitva: {path.name}")
 
     def open_project_folder(self, folder: Path) -> "MiniIDE":
         """Megnyitja a mappát: ha már nyitva van, oda vált; ha ez az ablak

@@ -81,6 +81,12 @@ tárolódat mutatja; alapból csak azokat, amelyek **ezen a gépen még nincsene
 `~/Projects-helyi/`; *Másik mappa…*-val átállítható, megjegyzi), és rögtön megnyílik.
 Utána a **⇅ Szinkronizálás** ugyanúgy működik, mint a többinél.
 
+Több projekt egyszerre: pipáld ki őket (vagy **Összes kijelölése** alul) – egymás után
+töltődnek le. A **Hova:** mező mutatja (és átírható), melyik mappába kerülnek;
+*Tallózás…*-sal is választható. **Megnyitás letöltés után**: kikapcsolva csak letölt
+(a projektek a Legutóbbi projektek között lesznek). Ami már megvan a gépen, nem
+pipálható – dupla kattintásra megnyílik.
+
 Ha a gépen már van egy azonos nevű, de a GitHubbal **össze nem kötött** példány (pl. a
 projektet régebben mindkét gépen külön kezdted), a listában `⚠ … – nincs összekötve`
 áll, a gomb pedig **⇄ Összekötés és megnyitás**: beállítja a GitHub-címet és letölti a
