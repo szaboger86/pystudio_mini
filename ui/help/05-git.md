@@ -26,7 +26,15 @@ törölje”** (alapból kikapcsolva): a kijelöltek GitHubon lévő párját is
   **✨** a Cím mellett: commit üzenet javaslat, **✨ Ellenőrzés**: átnézés commit előtt
   (lásd [AI-segédek](help:ai)).
 - **Pillanatkép**: minden változás egy kattintással egy „WIP: pillanatkép” commitba.
-- **Változások**: dupla klikk = különbség (előtte / utána).
+- **Változások**: dupla klikk = különbség (előtte / utána). Jobb klikk → *Összes változás
+  félretétele (stash)…*: a munkamappa tiszta lesz, a változások a lenti listába kerülnek.
+- **Félretett változások (n)** (csak ha van): a félretett, nem commitolt munka – pl. amit
+  ágváltáskor tett félre a program. Dupla klikk: megtekintés (fájlonként, egymás mellett).
+  A lista alatt (és jobb klikkel): **Visszaállítás** – vissza a munkamappába, és kikerül
+  a listából; a gomb **▾** részén: **Visszaállítás, de a listában is megmarad** (pl. több
+  ágra, vagy biztonsági másolatnak); **Eldobás…** – megerősítés után, végleges.
+  A másik ágon félretett szürke, mellette az ág neve; ha ütközik a mostani munkával,
+  ütközésjelek kerülnek a fájlba, és a félretett példány megmarad.
 - **Ágak útja**: `dev →(2)→ preview →(0)→ main` – ennyi commit vár áthozásra;
   **Áthozás**: egy másik ág commitjainak átvétele (merge).
 - **Commitok**: dupla klikk = megtekintés; jobb klikk: fájl visszaállítása, visszavonás
@@ -107,3 +115,40 @@ cserélhető, törölhető. A letöltés maga az SSH-kulccsal megy.
 Alapból VS Code-szerűen: a változások jönnek az új ágra; ütközésnél kérdez
 (félretétel és váltás / átvitel / eldobás – biztonságból akkor is félreteszi).
 Beállítások → Git.
+
+## Félretett változások (stash)
+
+**Mi ez?** A *stash* (félretevő tároló) a még **nem commitolt** munka ideiglenes helye.
+Félretételkor a változások (az új, még nem követett fájlokkal együtt) elmentődnek, a
+munkamappa pedig tiszta lesz – mintha a legutóbbi commit óta semmit nem csináltál volna.
+Később bármikor visszahozhatók. Nem commit: nem kerül a commitok közé, és a GitHubra
+sem megy fel (a ⇅ Szinkronizálás sem viszi át) – **csak ezen a gépen** van meg.
+
+**Mikor jó?**
+- Ágváltásnál: félbehagyott munkával kell átmenni egy másik ágra (a program ilyenkor
+  magától is félreteheti – lásd fent: *Ágváltás nem commitolt változásokkal*).
+- Gyorsan ki kell próbálni valamit tiszta állapotból, de a mostani munka még nem kész
+  commitra.
+- Biztonsági másolat: a „Force Checkout” (eldobás ágváltáskor) is ide teszi a változásokat,
+  így visszahozhatók.
+
+**Hol látom?** Git panel → a *Változások* alatt: **Félretett változások (n)** – csak ha van.
+Minden bejegyzésnél: mi az (pl. „félretéve ágváltáskor”, vagy a saját megjegyzésed), mikor
+készült, és ha másik ágon tették félre, szürkén az ág neve.
+
+**Műveletek:**
+- **Félretétel**: *Változások* → jobb klikk → *Összes változás félretétele (stash)…*
+  (egy rövid megjegyzés adható hozzá).
+- **Megtekintés**: dupla klikk – fájlonként, a félretétel előtti és a félretett állapot
+  egymás mellett.
+- **Visszaállítás** (`git stash pop`): a változások visszakerülnek a munkamappába, a
+  bejegyzés kikerül a listából.
+- **Visszaállítás, de a listában is megmarad** (`git stash apply`, a gomb ▾ részén):
+  ugyanez, de a félretett példány is megmarad – pl. ha több ágra is rá akarod tenni,
+  vagy amíg kipróbálod, jó-e így.
+- **Eldobás…** (`git stash drop`): végleges törlés, megerősítés után.
+
+**Ha ütközik:** ha a visszaállított változások ugyanazt a részt érintik, mint a mostani
+munka vagy egy azóta készült commit, az ütköző fájlokba `<<<<<<<` / `>>>>>>>` jelek
+kerülnek (javítás: Git panel, mint áthozásnál), a félretett példány pedig megmarad a
+listában. Tipp: visszaállítás előtt érdemes commitolni vagy félretenni a mostani munkát.

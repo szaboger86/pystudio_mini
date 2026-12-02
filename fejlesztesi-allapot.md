@@ -4,7 +4,7 @@ Részletes lista arról, mit tud most a program. A Névjegy ablak rövid összef
 (`app_version.py` → `DEV_STATE`) erre a fájlra hivatkozik. Bővebben: Súgó → Témakörök
 (Shift+F1) és a `readme.md` (a kód felépítése).
 
-Utolsó frissítés: 2026. december 1. – 0.7.1
+Utolsó frissítés: 2026. december 2. – 0.8.0
 
 ## Cél
 
@@ -41,6 +41,8 @@ LOQ) között is ott folytatható a munka, ahol abbahagytad – GitHubon kereszt
   az `app_version.py` ágonként saját (csatorna, verzió)
 - Ágmenü: helyi | GitHub oszlop, eltérő commitok összehasonlítása, ág törlése
 - Ütközések feloldása a szerkesztőben, visszavonás, visszaállás mentő ággal (`mentes/…`)
+- Félretett változások (stash): lista, megtekintés, visszaállítás (megtartva is), eldobás;
+  összes változás félretétele a Változások menüből
 
 ## GitHub – két gép között
 

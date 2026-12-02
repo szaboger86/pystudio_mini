@@ -58,6 +58,7 @@ from ui.theme import color
 
 PATH_ROLE = Qt.ItemDataRole.UserRole
 SHA_ROLE = Qt.ItemDataRole.UserRole + 1
+STASH_ROLE = Qt.ItemDataRole.UserRole + 2
 
 
 class GitPanel(QWidget):
@@ -154,6 +155,63 @@ class GitPanel(QWidget):
         changes_layout.setSpacing(2)
         changes_layout.addWidget(self.changes_label)
         changes_layout.addWidget(self.changes)
+
+        # --- félretett változások (git stash) – csak ha van
+        self.stash_label = QLabel("Félretett változások")
+        self.stash_label.setObjectName("gitSectionTitle")
+        self.stash_label.setToolTip(
+            "git stash – félretett, nem commitolt változások (pl. ágváltáskor).\n"
+            "Dupla klikk: megtekintés · jobb klikk: visszaállítás, eldobás"
+        )
+        self.stashes = QTreeWidget()
+        self.stashes.setObjectName("gitStashes")
+        self.stashes.setHeaderHidden(True)
+        self.stashes.setRootIsDecorated(False)
+        self.stashes.setColumnCount(2)
+        self.stashes.setMaximumHeight(110)
+        stash_header = self.stashes.header()
+        stash_header.setStretchLastSection(False)
+        stash_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        stash_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.stashes.itemDoubleClicked.connect(lambda item, _c: self._show_stash(item.data(0, STASH_ROLE)))
+        self.stashes.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.stashes.customContextMenuRequested.connect(self._stash_menu)
+        self.stashes.currentItemChanged.connect(lambda *_a: self._update_stash_buttons())
+        # A lista alatt: Visszaállítás (fő művelet: pop; a ▾ menüben: megtartva – apply) | Eldobás
+        self.stash_restore_button = QToolButton()
+        self.stash_restore_button.setText("Visszaállítás")
+        self.stash_restore_button.setToolTip(
+            "git stash pop – a kijelölt félretett változások visszakerülnek a munkamappába, és a "
+            "bejegyzés kikerül a listából (ütközésnél megmarad).\n▾: visszaállítás úgy, hogy a "
+            "listában is megmaradjon (git stash apply)"
+        )
+        self.stash_restore_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.stash_restore_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.stash_restore_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.stash_restore_button.clicked.connect(lambda: self._restore_selected_stash(keep=False))
+        restore_menu = QMenu(self.stash_restore_button)
+        restore_menu.setToolTipsVisible(True)
+        keep_action = restore_menu.addAction("Visszaállítás, de a listában is megmarad")
+        keep_action.setToolTip("git stash apply – a félretett példány is megmarad (pl. több ágra, "
+                               "vagy biztonsági másolatnak)")
+        keep_action.triggered.connect(lambda: self._restore_selected_stash(keep=True))
+        self.stash_restore_button.setMenu(restore_menu)
+        self.stash_drop_button = QPushButton("Eldobás…")
+        self.stash_drop_button.setToolTip("git stash drop – a kijelölt bejegyzés végleges törlése (megerősítés után)")
+        self.stash_drop_button.clicked.connect(self._drop_selected_stash)
+        stash_buttons = QHBoxLayout()
+        stash_buttons.setSpacing(4)
+        stash_buttons.addWidget(self.stash_restore_button, 1)
+        stash_buttons.addWidget(self.stash_drop_button)
+        self.stash_buttons = QWidget()
+        self.stash_buttons.setLayout(stash_buttons)
+        stash_buttons.setContentsMargins(0, 0, 0, 0)
+        changes_layout.addSpacing(4)
+        changes_layout.addWidget(self.stash_label)
+        changes_layout.addWidget(self.stashes)
+        changes_layout.addWidget(self.stash_buttons)
+        for widget in (self.stash_label, self.stashes, self.stash_buttons):
+            widget.hide()
 
         # --- ágak útja + commitok
         self.path_title = QLabel("Ágak útja")
@@ -340,6 +398,7 @@ class GitPanel(QWidget):
                                      "menu-header" if change.status in ("?", "A") else "window-text"))
             self.changes.addItem(item)
         self.changes_label.setText(f"Változások ({len(changes)})" if changes else "Változások – nincs")
+        self._refresh_stashes(root)
 
         # Ágak útja (dev → preview → main)
         branches = local_branches(root)
@@ -1129,7 +1188,143 @@ class GitPanel(QWidget):
         menu.addAction("Különbség megtekintése").triggered.connect(lambda: self._show_change_diff(item))
         menu.addSeparator()
         menu.addAction("Változások elvetése…").triggered.connect(lambda: self._discard(change))
+        menu.addAction("Összes változás félretétele (stash)…").triggered.connect(self._stash_all)
         menu.exec(self.changes.viewport().mapToGlobal(pos))
+
+    # ------------------------------------------------- félretett változások (stash)
+
+    def _refresh_stashes(self, root: Path) -> None:
+        entries = git_ops.stash_list(root)
+        self.stashes.clear()
+        for entry in entries:
+            here = "" if entry.branch == self.branch else f"  [{entry.branch}]"
+            item = QTreeWidgetItem([f"{entry.message}{here}", entry.when])
+            item.setData(0, STASH_ROLE, entry)
+            item.setToolTip(0, f"{entry.ref} – {entry.message}\nÁg: {entry.branch} · {entry.when}\n"
+                               "Dupla klikk: megtekintés · jobb klikk: visszaállítás, eldobás")
+            if entry.branch != self.branch:
+                item.setForeground(0, color("placeholder"))
+            self.stashes.addTopLevelItem(item)
+        self.stash_label.setText(f"Félretett változások ({len(entries)})")
+        for widget in (self.stash_label, self.stashes, self.stash_buttons):
+            widget.setVisible(bool(entries))
+        if entries:
+            self.stashes.setCurrentItem(self.stashes.topLevelItem(0))
+            # Legalább 3 bejegyzés (vagy ha kevesebb van, mind) mindig látsszon
+            row = self.stashes.sizeHintForRow(0) or self.fontMetrics().height() + 4
+            self.stashes.setMinimumHeight(min(len(entries), 3) * row + 2 * self.stashes.frameWidth() + 2)
+        self._update_stash_buttons()
+
+    def _selected_stash(self):
+        item = self.stashes.currentItem()
+        return item.data(0, STASH_ROLE) if item is not None else None
+
+    def _update_stash_buttons(self) -> None:
+        selected = self._selected_stash() is not None
+        self.stash_restore_button.setEnabled(selected)
+        self.stash_drop_button.setEnabled(selected)
+
+    def _restore_selected_stash(self, keep: bool) -> None:
+        entry = self._selected_stash()
+        if entry is not None:
+            self._restore_stash(entry, keep)
+
+    def _drop_selected_stash(self) -> None:
+        entry = self._selected_stash()
+        if entry is not None:
+            self._drop_stash(entry)
+
+    def _stash_menu(self, pos) -> None:
+        item = self.stashes.itemAt(pos)
+        if item is None:
+            return
+        entry = item.data(0, STASH_ROLE)
+        menu = QMenu(self)
+        menu.setToolTipsVisible(True)
+        menu.addAction("Megtekintés…").triggered.connect(lambda: self._show_stash(entry))
+        menu.addSeparator()
+        pop = menu.addAction("Visszaállítás")
+        pop.setToolTip("git stash pop – a változások visszakerülnek a munkamappába, és a bejegyzés "
+                       "kikerül a listából (ütközésnél megmarad)")
+        pop.triggered.connect(lambda: self._restore_stash(entry, keep=False))
+        apply = menu.addAction("Visszaállítás, de a listában is megmarad")
+        apply.setToolTip("git stash apply – visszakerül a munkamappába, a félretett példány is megmarad")
+        apply.triggered.connect(lambda: self._restore_stash(entry, keep=True))
+        menu.addSeparator()
+        menu.addAction("Eldobás…").triggered.connect(lambda: self._drop_stash(entry))
+        menu.exec(self.stashes.viewport().mapToGlobal(pos))
+
+    def _show_stash(self, entry) -> None:
+        if entry is None or self.root is None:
+            return
+        ChangesDialog(self, f"Félretett változások – {entry.ref}",
+                      **git_ops.stash_content(self.root, entry), start_on_compare=False).exec()
+
+    def _restore_stash(self, entry, keep: bool) -> None:
+        if self.root is None or not self.before_git():
+            return
+        if entry.branch != self.branch:
+            reply = QMessageBox.question(
+                self, "Visszaállítás másik ágra",
+                f"Ezt a(z) {entry.branch} ágon tették félre, most a(z) {self.branch or '?'} ágon vagy.\n\n"
+                "Ide állítsam vissza? (Ha az ottani munka volt, előbb válts át arra az ágra.)",
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+        state, out = git_ops.stash_restore(self.root, entry.sha, keep)
+        if state == "conflict":
+            QMessageBox.warning(
+                self, "Visszaállítás – ütközés",
+                "A félretett változások ütköznek a mostaniakkal. Az ütköző fájlokba <<<<<<< / >>>>>>> "
+                "jelek kerültek – javítsd őket (Git panel). A félretett példány megmaradt a listában.\n\n"
+                + out,
+            )
+            self.after_change("Félretett változások visszaállítva – ütközéssel")
+            self.refresh()
+            return
+        if state == "error":
+            QMessageBox.warning(
+                self, "Visszaállítás nem sikerült",
+                "A git nem tudta visszaállítani. Gyakori ok: ugyanezek a fájlok most is módosítva "
+                "vannak – előbb commitold vagy tedd félre őket.\n\n" + out,
+            )
+            return
+        self._result(True, "", "Félretett változások visszaállítva" + (" (a listában is megmaradt)" if keep else ""))
+
+    def _drop_stash(self, entry) -> None:
+        if self.root is None:
+            return
+        files = git_ops.stash_content(self.root, entry)["files"]
+        names = "\n".join(f"  {f.path}" for f in files[:12]) + (f"\n  … és még {len(files) - 12}" if len(files) > 12 else "")
+        reply = QMessageBox.warning(
+            self, "Félretett változások eldobása",
+            f"{entry.message} ({entry.branch}, {entry.when}) – {len(files)} fájl:\n{names}\n\n"
+            "Végleg eldobjam? Ez nem vonható vissza.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        ok, out = git_ops.stash_drop(self.root, entry.sha)
+        if ok:
+            self.flash("Félretett változások eldobva")
+        else:
+            QMessageBox.warning(self, "Eldobás nem sikerült", out)
+        self.refresh()
+
+    def _stash_all(self) -> None:
+        if self.root is None or not git_ops.changes(self.root) or not self.before_git():
+            return
+        message, ok = QInputDialog.getText(
+            self, "Változások félretétele",
+            "Minden nem commitolt változás (az új fájlokkal együtt) félrekerül, a munkamappa "
+            "tiszta lesz. Később a Félretett változások listából visszaállítható.\n\n"
+            "Rövid megjegyzés (nem kötelező):",
+        )
+        if not ok:
+            return
+        ok, out = git_ops.stash_push(self.root, message.strip() or f"félretéve: {self.branch or '?'}")
+        self._result(ok, out, "Változások félretéve")
 
     def _discard(self, change):
         reply = QMessageBox.question(
