@@ -132,8 +132,8 @@ sem megy fel (a ⇅ Szinkronizálás sem viszi át) – **csak ezen a gépen** v
 - Biztonsági másolat: a „Force Checkout” (eldobás ágváltáskor) is ide teszi a változásokat,
   így visszahozhatók.
 
-**Hol látom?** Git panel → a *Változások* alatt: **Félretett változások (n)** (ha nincs:
-„Félretett változások – nincs”). Másik gépen készült stash itt nem jelenik meg – az csak ott van.
+**Hol látom?** Git panel → a *Változások* alatt: **Félretett változások (n)** – mindig
+látszik; ha nincs, a doboz üres („Nincs félretett változás”), a gombok szürkék. Másik gépen készült stash itt nem jelenik meg – az csak ott van.
 Minden bejegyzésnél: mi az (pl. „félretéve ágváltáskor”, vagy a saját megjegyzésed), mikor
 készült, és ha másik ágon tették félre, szürkén az ág neve.
 
