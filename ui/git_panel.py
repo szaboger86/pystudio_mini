@@ -160,8 +160,10 @@ class GitPanel(QWidget):
         self.stash_label = QLabel("Félretett változások")
         self.stash_label.setObjectName("gitSectionTitle")
         self.stash_label.setToolTip(
-            "git stash – félretett, nem commitolt változások (pl. ágváltáskor).\n"
-            "Dupla klikk: megtekintés · jobb klikk: visszaállítás, eldobás"
+            "git stash – félretett, nem commitolt változások (pl. ágváltáskor). Csak ezen a "
+            "gépen vannak meg – a GitHubra nem kerülnek fel.\n"
+            "Félretétel: Változások → jobb klikk → Összes változás félretétele…\n"
+            "Dupla klikk: megtekintés · a lista alatt: visszaállítás, eldobás"
         )
         self.stashes = QTreeWidget()
         self.stashes.setObjectName("gitStashes")
@@ -210,8 +212,9 @@ class GitPanel(QWidget):
         changes_layout.addWidget(self.stash_label)
         changes_layout.addWidget(self.stashes)
         changes_layout.addWidget(self.stash_buttons)
-        for widget in (self.stash_label, self.stashes, self.stash_buttons):
-            widget.hide()
+        # A felirat mindig látszik (üresen: „– nincs”), hogy kiderüljön: a funkció megvan
+        self.stashes.hide()
+        self.stash_buttons.hide()
 
         # --- ágak útja + commitok
         self.path_title = QLabel("Ágak útja")
@@ -1205,8 +1208,10 @@ class GitPanel(QWidget):
             if entry.branch != self.branch:
                 item.setForeground(0, color("placeholder"))
             self.stashes.addTopLevelItem(item)
-        self.stash_label.setText(f"Félretett változások ({len(entries)})")
-        for widget in (self.stash_label, self.stashes, self.stash_buttons):
+        self.stash_label.setText(f"Félretett változások ({len(entries)})" if entries
+                                 else "Félretett változások – nincs")
+        self.stash_label.show()
+        for widget in (self.stashes, self.stash_buttons):
             widget.setVisible(bool(entries))
         if entries:
             self.stashes.setCurrentItem(self.stashes.topLevelItem(0))
