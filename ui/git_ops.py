@@ -325,6 +325,129 @@ def stash_pop(root: Path, ref: str) -> tuple[bool, str]:
     return run_git(root, "stash", "pop", ref)
 
 
+# ------------------------------------------------------- félretett változások (stash)
+#
+# A Git panel „Félretett változások” része: lista, megtekintés, visszaállítás, eldobás.
+# Egy stash-bejegyzés valójában egy commit (W): 1. szülője az akkori HEAD (az alap),
+# a 2. az index, a 3. (ha van) a nem követett fájlok külön commitja (--include-untracked).
+# A hivatkozás (stash@{n}) törléskor eltolódik, ezért a műveletek az azonosítóból (SHA)
+# keresik meg az aktuálisat.
+
+
+@dataclass
+class StashEntry:
+    ref: str  # stash@{n}
+    sha: str
+    branch: str  # melyik ágon tették félre
+    message: str
+    when: str  # pl. „2 napja”
+    epoch: int = 0
+
+
+_STASH_SUBJECT = re.compile(r"^(?:WIP on|On) ([^:]+): (.*)$")
+
+
+def stash_list(root: Path) -> list[StashEntry]:
+    """A félretett változások, a legutóbbi elöl."""
+    ok, out = run_git(root, "stash", "list", "--format=%gd%x00%H%x00%gs%x00%cr%x00%ct")
+    entries = []
+    for line in out.splitlines() if ok else []:
+        parts = line.split("\0")
+        if len(parts) < 5:
+            continue
+        ref, sha, subject, when, epoch = parts[:5]
+        found = _STASH_SUBJECT.match(subject)
+        branch, message = (found.group(1), found.group(2)) if found else ("?", subject)
+        # A PyStudio saját címkéiből érthetőbb szöveg
+        if message.startswith(STASH_LABEL):
+            message = "félretéve ágváltáskor"
+        elif message.startswith(DISCARD_LABEL):
+            message = "eldobva ágváltáskor (Force Checkout) – biztonsági másolat"
+        elif found and subject.startswith("WIP on"):
+            message = "félretéve (" + message.split(" ", 1)[-1] + ")"
+        entries.append(StashEntry(ref, sha, branch, message, _hu_age(when), int(epoch or 0)))
+    return entries
+
+
+def _hu_age(text: str) -> str:
+    """A git angol relatív időpontja magyarul („2 days ago” → „2 napja”)."""
+    units = {"second": "másodperce", "minute": "perce", "hour": "órája", "day": "napja",
+             "week": "hete", "month": "hónapja", "year": "éve"}
+    found = re.match(r"(\d+) (second|minute|hour|day|week|month|year)s? ago", text)
+    if found and found.group(2) == "second":
+        return "most"
+    return f"{found.group(1)} {units[found.group(2)]}" if found else text
+
+
+def stash_ref(root: Path, sha: str) -> str | None:
+    """Az azonosítóhoz tartozó mostani hivatkozás (stash@{n}); ha már nincs: None."""
+    for entry in stash_list(root):
+        if entry.sha == sha:
+            return entry.ref
+    return None
+
+
+def stash_untracked(root: Path, sha: str) -> str | None:
+    ok, out = run_git(root, "rev-parse", "--verify", "--quiet", f"{sha}^3")
+    return out if ok and out else None
+
+
+def stash_content(root: Path, entry: StashEntry) -> dict:
+    """A ChangesDialog-hoz: mi változott az alaphoz képest (+ a nem követett új fájlok)."""
+    base = f"{entry.sha}^1"
+    files = changed_files(root, base, entry.sha)
+    untracked_sha = stash_untracked(root, entry.sha)
+    untracked = changed_files(root, None, untracked_sha) if untracked_sha else []
+    untracked_paths = {f.path for f in untracked}
+    files += [f for f in untracked if f.path not in {g.path for g in files}]
+
+    def load(f: FileChange):
+        if f.path in untracked_paths:
+            return None, file_at(root, untracked_sha, f.path)
+        return file_at(root, base, f.old_path), file_at(root, entry.sha, f.path)
+
+    labels = {"A": "új", "M": "módosult", "D": "törölve", "R": "átnevezve", "C": "másolva"}
+    lines = [f"{entry.ref} – {entry.message}", f"Ág: {entry.branch} · {entry.when}", "",
+             f"{len(files)} fájl" + (f" (ebből {len(untracked)} új, nem követett):" if untracked else ":")]
+    for f in files:
+        kind = "új, nem követett" if f.path in untracked_paths else labels.get(f.status, f.status)
+        lines.append(f"  {f.status}  {f.path}   ({kind})")
+    lines += ["", "Összehasonlítás fül: fájlonként, a félretétel előtti és a félretett állapot egymás mellett."]
+    summary = "\n".join(lines)
+    return {
+        "summary": summary,
+        "files": files,
+        "load": load,
+        "old_label": "Félretétel előtt (az akkori commit)",
+        "new_label": "Félretett állapot",
+        "note": "",
+    }
+
+
+def stash_restore(root: Path, sha: str, keep: bool) -> tuple[str, str]:
+    """Visszaállítás a munkamappába. keep=False: utána törlődik a listából (git stash pop),
+    keep=True: megmarad (git stash apply). Ütközésnél a stash mindig megmarad.
+    Állapot: ok / conflict / error."""
+    ref = stash_ref(root, sha)
+    if ref is None:
+        return "error", "Ez a félretett változás már nincs meg (közben törölték)."
+    ok, out = run_git(root, "stash", "apply" if keep else "pop", ref)
+    if ok:
+        return "ok", ""
+    conflicts = conflicted_files(root)
+    if conflicts:
+        return "conflict", "\n".join(conflicts)
+    return "error", out
+
+
+def stash_drop(root: Path, sha: str) -> tuple[bool, str]:
+    """Végleges törlés a listából (git stash drop) – nem vonható vissza."""
+    ref = stash_ref(root, sha)
+    if ref is None:
+        return False, "Ez a félretett változás már nincs meg."
+    return run_git(root, "stash", "drop", ref)
+
+
 def stash_and_switch(root: Path, current: str, branch: str, label: str = STASH_LABEL) -> tuple[bool, str]:
     """Stash & Checkout. Ha a váltás mégsem sikerül, a változások visszakerülnek."""
     if not changes(root):
