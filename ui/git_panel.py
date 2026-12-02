@@ -212,9 +212,8 @@ class GitPanel(QWidget):
         changes_layout.addWidget(self.stash_label)
         changes_layout.addWidget(self.stashes)
         changes_layout.addWidget(self.stash_buttons)
-        # A felirat mindig látszik (üresen: „– nincs”), hogy kiderüljön: a funkció megvan
-        self.stashes.hide()
-        self.stash_buttons.hide()
+        # Mindig látszik (mint a Változások): üresen halvány „Nincs félretett változás” sor,
+        # a gombok szürkék – így első ránézésre kiderül, hogy a funkció megvan
 
         # --- ágak útja + commitok
         self.path_title = QLabel("Ágak útja")
@@ -1210,14 +1209,17 @@ class GitPanel(QWidget):
             self.stashes.addTopLevelItem(item)
         self.stash_label.setText(f"Félretett változások ({len(entries)})" if entries
                                  else "Félretett változások – nincs")
-        self.stash_label.show()
-        for widget in (self.stashes, self.stash_buttons):
-            widget.setVisible(bool(entries))
         if entries:
             self.stashes.setCurrentItem(self.stashes.topLevelItem(0))
-            # Legalább 3 bejegyzés (vagy ha kevesebb van, mind) mindig látsszon
-            row = self.stashes.sizeHintForRow(0) or self.fontMetrics().height() + 4
-            self.stashes.setMinimumHeight(min(len(entries), 3) * row + 2 * self.stashes.frameWidth() + 2)
+        else:
+            hint = QTreeWidgetItem(["Nincs félretett változás", ""])
+            hint.setToolTip(0, "Félretétel: Változások → jobb klikk → Összes változás félretétele…")
+            hint.setFlags(Qt.ItemFlag.NoItemFlags)
+            hint.setForeground(0, color("placeholder"))
+            self.stashes.addTopLevelItem(hint)
+        # Legalább 3 sor (vagy ha kevesebb bejegyzés van, annyi – üresen 1) mindig látsszon
+        row = self.stashes.sizeHintForRow(0) or self.fontMetrics().height() + 4
+        self.stashes.setMinimumHeight(max(1, min(len(entries), 3)) * row + 2 * self.stashes.frameWidth() + 2)
         self._update_stash_buttons()
 
     def _selected_stash(self):
@@ -1241,9 +1243,9 @@ class GitPanel(QWidget):
 
     def _stash_menu(self, pos) -> None:
         item = self.stashes.itemAt(pos)
-        if item is None:
+        entry = item.data(0, STASH_ROLE) if item is not None else None
+        if entry is None:  # üres lista (tájékoztató sor)
             return
-        entry = item.data(0, STASH_ROLE)
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
         menu.addAction("Megtekintés…").triggered.connect(lambda: self._show_stash(entry))
