@@ -97,7 +97,8 @@ feltölti őket.
 
 Első használatkor a program egy **csak olvasó tokent** kér (a privát tárolók listáját a
 GitHub csak így adja ki): *Token létrehozása ↗* – a GitHub oldala kitöltve nyílik –,
-ott *Repository access: All repositories*, *Generate token*, a `github_pat_…` szöveget
+ott *Repository access: All repositories* és *Repository permissions: Metadata → Read-only*
+(jogosultság nélkül a GitHub visszaállítja *Public repositories*-ra), *Generate token*, a `github_pat_…` szöveget
 beilleszted. Gépenként egyszer kell; írni, törölni nem tud. A lista ⚙ menüjében
 cserélhető, törölhető. A letöltés maga az SSH-kulccsal megy.
 
