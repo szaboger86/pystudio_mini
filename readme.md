@@ -401,6 +401,13 @@ időponttal (a már kiválogatottak nélkül).
 ### changed_files
 Két állapot között változott fájlok listája (új / módosult / törölt / átnevezett) a commit-nézethez.
 
+### Félretett változások (git_panel.py: _refresh_stashes, _stash_menu)
+A Változások alatt, csak ha van stash: `git_ops.stash_list` (ág, üzenet – a PyStudio saját
+címkéi érthető szöveggel, idő magyarul). Megtekintés: `stash_content` → ChangesDialog (alap = a
+stash 1. szülője; a nem követett fájlok a 3. szülőből). Visszaállítás: `stash_restore` (pop vagy
+apply, az SHA-ból keresett aktuális stash@{n}-nel; ütközésnél a stash megmarad). Eldobás:
+`stash_drop` megerősítés után. A Változások jobb klikk menüjében: összes félretétele (`stash_push`).
+
 ### stash_and_switch
 Félretétel és váltás (Stash & Checkout): a változások az ághoz címkézett stash-be kerülnek;
 visszaváltáskor visszakérhetők.
