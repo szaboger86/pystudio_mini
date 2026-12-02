@@ -84,7 +84,8 @@ class GitHubCloneDialog(QDialog):
     SCOPE_HINT = (
         "Hiányzik egy tároló? A token csak azokat látja, amiket létrehozáskor megadtál. "
         f"<a href='{github_api.TOKEN_LIST_PAGE}'>Token beállításai a GitHubon ↗</a> → a token → "
-        "<b>Edit</b> → <i>Repository access</i>: <b>All repositories</b> → <b>Update</b>, utána ↻."
+        "<b>Edit</b> → <i>Repository access</i>: <b>All repositories</b> + <i>Repository permissions</i>: "
+        "<b>Metadata → Read-only</b> (jog nélkül a GitHub visszaállítja Public-ra) → <b>Update</b>, utána ↻."
     )
 
     def __init__(self, parent: QWidget | None, recent: list[Path]) -> None:
@@ -164,9 +165,11 @@ class GitHubCloneDialog(QDialog):
             "<ol>"
             "<li><b>Token létrehozása ↗</b> – a GitHub oldala nyílik meg, a név már kitöltve.</li>"
             "<li>Ott: <b>Expiration</b> – ameddig szeretnéd (pl. <i>No expiration</i> vagy 1 év); "
-            "<b>Repository access</b>: <i>All repositories</i> (fontos – alapból nem ez van "
-            "kijelölve, és akkor csak egy részük látszik). Más jogosultság nem kell "
-            "(a <i>Metadata: Read-only</i> magától benne van).</li>"
+            "<b>Repository access</b>: <i>All repositories</i>; lejjebb <b>Permissions → "
+            "Repository permissions</b>: <i>Metadata</i> → <b>Read-only</b> (ha nem választható "
+            "külön: <i>Contents</i> → <i>Read-only</i>). <b>Fontos:</b> jogosultság nélkül a GitHub "
+            "az <i>All repositories</i>-t visszaállítja <i>Public repositories</i>-ra, és akkor a "
+            "privát tárolók nem látszanak.</li>"
             "<li>Lent: <b>Generate token</b>, majd a <code>github_pat_…</code> kezdetű szöveg "
             "másolása (a GitHub csak egyszer mutatja meg).</li>"
             "<li>Beillesztés ide, <b>Mentés és listázás</b>.</li></ol>"
@@ -349,7 +352,7 @@ class GitHubCloneDialog(QDialog):
         if repos and not any(r.private for r in repos):
             self.scope_hint.setText(self.SCOPE_HINT + "<br><i>Most minden látható tároló nyilvános – "
                                     "ha van privát is, és nem látszik, a token csak a nyilvánosakat "
-                                    "látja (⚙ → Token cseréje…, Repository access: All repositories).</i>")
+                                    "látja (a GitHubon: All repositories + Metadata: Read-only jogosultság).</i>")
         else:
             self.scope_hint.setText(self.SCOPE_HINT)
         owners = Counter(r.owner.lower() for r in repos)
