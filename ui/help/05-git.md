@@ -59,7 +59,9 @@ Ha a **jelenlegi ág még nincs fent** (pl. most hoztad létre), ugyanez a gomb
 **⇡ Feltöltés: ágnév** feliratot kap: csak ezt az ágat tölti fel (előtte rákérdez), és
 utána újra ⇅ Szinkronizálás lesz.
 
-A **▾** menüben áganként: *Letöltés* (csak megnézi), *Frissítés* és *Feltöltés* (csak a
+A **▾** menü tetején: **mi jönne le / menne fel** ágonként (`ⓘ main: ↓4 lejönne – commitok
+megtekintése…`) – kattintásra commitonként, összehasonlítással; semmit nem tölt le.
+Alatta áganként: *Letöltés* (csak megnézi), *Frissítés* és *Feltöltés* (csak a
 jelenlegi ág). **↗ GitHub**: a tároló oldala a böngészőben. Bejelentkezés SSH-kulccsal
 (`git@github.com:…`).
 

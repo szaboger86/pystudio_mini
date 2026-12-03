@@ -4,7 +4,7 @@ Részletes lista arról, mit tud most a program. A Névjegy ablak rövid összef
 (`app_version.py` → `DEV_STATE`) erre a fájlra hivatkozik. Bővebben: Súgó → Témakörök
 (Shift+F1) és a `readme.md` (a kód felépítése).
 
-Utolsó frissítés: 2026. december 2. – 0.8.2
+Utolsó frissítés: 2026. december 3. – 0.8.3
 
 ## Cél
 
@@ -49,6 +49,7 @@ LOQ) között is ott folytatható a munka, ahol abbahagytad – GitHubon kereszt
 - **⇅ Szinkronizálás**: a projekt minden ága egy gombbal – ami fent újabb, lejön, ami itt
   újabb, felmegy; ha mindkét gépen változott, beolvasztja (felülírás nincs)
 - Projekt megnyitásakor csendes ránézés a GitHubra (a gombon ↓ / ↑ jelzés)
+- Szinkronizálás előtt megnézhető, mi jönne le / menne fel (▾ menü → ⓘ ág – commitonként)
 - **GitHubra tétel** varázsló: SSH-kulcs, belépés, tároló létrehozása (böngészőben), feltöltés
 - **Projekt letöltése a GitHubról**: tárolólista (csak olvasó token), több projekt egyszerre,
   célmappa, megnyitás letöltés után; össze nem kötött helyi példány összekötése
