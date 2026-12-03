@@ -35,7 +35,9 @@ törölje”** (alapból kikapcsolva): a kijelöltek GitHubon lévő párját is
   ágra, vagy biztonsági másolatnak); **Eldobás…** – megerősítés után, végleges.
   A másik ágon félretett szürke, mellette az ág neve; ha ütközik a mostani munkával,
   ütközésjelek kerülnek a fájlba, és a félretett példány megmarad.
-- **Ágak útja**: `dev →(2)→ preview →(0)→ main` – ennyi commit vár áthozásra;
+- **Helyi ágak – ezen a gépen**: `dev →(2)→ preview →(0)→ main` – ennyi valódi új commit
+  vár **helyi** áthozásra (a GitHubhoz nem nyúl; a már átvitt másolatok, az összefésülő és a
+  csak verziót módosító commitok nem számítanak bele);
   **Áthozás**: egy másik ág commitjainak átvétele (merge).
 - **Commitok**: dupla klikk = megtekintés; jobb klikk: fájl visszaállítása, visszavonás
   új commitban, új ág innen, visszaállás (előtte mentő ág: `mentes/<ág>-<idő>`).

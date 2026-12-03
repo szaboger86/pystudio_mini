@@ -216,7 +216,11 @@ class GitPanel(QWidget):
         # a gombok szürkék – így első ránézésre kiderül, hogy a funkció megvan
 
         # --- ágak útja + commitok
-        self.path_title = QLabel("Ágak útja")
+        self.path_title = QLabel("Helyi ágak – ezen a gépen")
+        self.path_title.setToolTip(
+            "Áthozás a gépen lévő ágak között (dev → preview → main). A GitHubhoz nem nyúl –\n"
+            "a GitHubbal a lenti ⇅ Szinkronizálás dolgozik."
+        )
         self.path_title.setObjectName("gitSectionTitle")
         self.path_label = QLabel()
         self.path_label.setObjectName("gitBranchPath")
@@ -497,7 +501,7 @@ class GitPanel(QWidget):
                 parts.append(f"{name} {marks}")
         for branch in sorted(on_remote - set(branches)):
             parts.append(f"<i>{branch}</i> <small>(csak fent)</small>")
-        self.remote_label.setText(f"<b>GitHub</b> ({remote}): " + "  ·  ".join(parts))
+        self.remote_label.setText(f"<b>GitHub – távoli tároló</b> ({remote}): " + "  ·  ".join(parts))
         self.remote_label.setToolTip(
             f"{remote}: {url}\n↑ = itt van, még nincs feltöltve · ↓ = a GitHubon van, itt még nincs\n"
             "Az állapot a legutóbbi Letöltés (fetch) szerinti."
@@ -521,7 +525,8 @@ class GitPanel(QWidget):
             self.sync_button.setText(f"⇅ Szinkronizálás {marks}".strip())
             font.setBold(bool(down))  # a GitHubon újabb van (pl. a másik gépről) → kiemelve
             tip = (
-                "Minden ág egyszerre: ami a GitHubon újabb, lejön; ami itt újabb, felmegy.\n"
+                "Szinkronizálás a GitHubbal (a távoli tárolóval) – minden ág egyszerre:\n"
+            "ami a GitHubon újabb, lejön; ami itt újabb, felmegy.\n"
             "Előtte megnézheted, mi jönne le: ▾ → ⓘ ág – commitok megtekintése.\n"
                 "Felülírás nincs; ha egy ág mindkét helyen változott, rákérdez.\n"
                 + (f"Legutóbbi letöltés szerint: ↓ {down} lejönne, ↑ {up} felmenne." if (down or up)
@@ -576,7 +581,10 @@ class GitPanel(QWidget):
         process.readyReadStandardOutput.connect(read_output)
 
         def finished(code, _status):
-            chunks.append(bytes(process.readAllStandardOutput()))
+            try:
+                chunks.append(bytes(process.readAllStandardOutput()))
+            except RuntimeError:
+                return  # a program bezárult, miközben a git még futott – nincs már kinek jelezni
             output = git_ops.strip_progress(b"".join(chunks).decode("utf-8", "replace"))
             self._remote_job = None
             process.deleteLater()
@@ -900,20 +908,21 @@ class GitPanel(QWidget):
                 self.merge_menu.addAction(f"{name}   (nincs új – már áthozva)").setEnabled(False)
 
         if flow:
-            self.merge_button.setText(f"⇣ Áthozás: {flow} → {current} ({counts[flow]})")
+            self.merge_button.setText(f"⇣ Helyi áthozás: {flow} → {current} ({counts[flow]})")
             self.merge_button.setToolTip(
-                f"A(z) {flow} ág {counts[flow]} új commitja hozható át ide. Kattints: "
-                "összes (git merge) vagy kiválogatás egyesével (git cherry-pick). "
-                "Távoli tárolónál az összes áthozását hívják pull-nak."
+                f"A(z) {flow} helyi ág {counts[flow]} új commitja hozható át ide. Kattints: "
+                "összes (git merge) vagy kiválogatás egyesével (git cherry-pick).\n"
+                "Csak a gépen lévő ágak között – a GitHubról nem tölt le, oda nem tölt fel (arra a lenti ⇅ Szinkronizálás való). A szám a valódi új munka: a már átvitt másolatok, az összefésülő és a csak verziót módosító commitok nélkül."
             )
         elif pending:
-            self.merge_button.setText("⇣ Áthozás másik ágból…")
+            self.merge_button.setText("⇣ Helyi áthozás másik ágból…")
             self.merge_button.setToolTip(
                 "Egy másik helyi ág új commitjainak áthozása ide: összes (git merge) vagy "
-                "kiválogatás egyesével (git cherry-pick). VSCode: Merge Branch… / Cherry Pick."
+                "kiválogatás egyesével (git cherry-pick). VSCode: Merge Branch… / Cherry Pick.\n"
+                "Csak a gépen lévő ágak között – a GitHubról nem tölt le, oda nem tölt fel (arra a lenti ⇅ Szinkronizálás való). A szám a valódi új munka: a már átvitt másolatok, az összefésülő és a csak verziót módosító commitok nélkül."
             )
         else:
-            self.merge_button.setText("⇣ Áthozás – nincs mit áthozni")
+            self.merge_button.setText("⇣ Helyi áthozás – nincs mit áthozni")
             self.merge_button.setToolTip(
                 f"Minden helyi ág commitjai már benne vannak a(z) {current or '?'} ágban."
             )
@@ -922,7 +931,7 @@ class GitPanel(QWidget):
         self.merge_button.setEnabled(bool(pending) and current is not None)
 
     def _add_merge_actions(self, menu: QMenu, source: str, count: int, target: str) -> None:
-        everything = menu.addAction(f"Összes áthozása ({count} commit) – git merge")
+        everything = menu.addAction(f"Összes áthozása helyben ({count} commit) – git merge")
         everything.setToolTip(f"A(z) {source} ág minden új commitja egyszerre, egy „Áthozás” commitban")
         everything.triggered.connect(lambda _c=False: self.do_merge(source, pick=False))
         chosen = menu.addAction("Kiválogatás egyesével… – git cherry-pick")
