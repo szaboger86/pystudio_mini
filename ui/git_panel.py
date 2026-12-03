@@ -282,7 +282,8 @@ class GitPanel(QWidget):
         self.more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         more_menu = QMenu(self.more_button)
         more_menu.setToolTipsVisible(True)
-        more_menu.addActions([self.fetch_button, self.pull_button, self.push_button])
+        # A tetején (megnyitáskor újraépítve): ágonként mi jönne le / menne fel – ⓘ megtekintés
+        more_menu.aboutToShow.connect(lambda: self._fill_more_menu(more_menu))
         self.more_button.setMenu(more_menu)
         # Nincs még távoli tároló / nem SSH-s a cím: lépésenkénti ablak (ui/github_setup.py)
         self.setup_button = QPushButton("⇡ GitHubra tétel…")
@@ -521,6 +522,7 @@ class GitPanel(QWidget):
             font.setBold(bool(down))  # a GitHubon újabb van (pl. a másik gépről) → kiemelve
             tip = (
                 "Minden ág egyszerre: ami a GitHubon újabb, lejön; ami itt újabb, felmegy.\n"
+            "Előtte megnézheted, mi jönne le: ▾ → ⓘ ág – commitok megtekintése.\n"
                 "Felülírás nincs; ha egy ág mindkét helyen változott, rákérdez.\n"
                 + (f"Legutóbbi letöltés szerint: ↓ {down} lejönne, ↑ {up} felmenne." if (down or up)
                    else "Legutóbbi letöltés szerint minden ág egyezik.")
@@ -623,6 +625,44 @@ class GitPanel(QWidget):
             self.flash("GitHub: a távoli tároló beállítva")
             self.after_change("GitHub: a távoli tároló beállítva")
         self.refresh()
+
+    def _fill_more_menu(self, menu: QMenu) -> None:
+        """▾ menü: előbb az eltérések (mi jönne le / menne fel, ágonként – kattintásra
+        commitonként, összehasonlítással), alatta az áganként működő Letöltés / Frissítés / Feltöltés."""
+        menu.clear()
+        root = self.root
+        remote = git_ops.remote_name(root) if root else None
+        if root is not None and remote is not None:
+            title = menu.addAction("Szinkronizálás előtt – mi jönne le / menne fel:")
+            title.setEnabled(False)
+            items = [i for i in git_ops.sync_plan(root, remote)
+                     if i.action in ("pull", "push", "diverged", "new_local", "new_remote")]
+            for item in items:
+                if item.action == "new_local":
+                    act = menu.addAction(f"    {item.branch}: új ág, még nincs fent – felmenne")
+                    act.setEnabled(False)
+                    continue
+                if item.action == "new_remote":
+                    act = menu.addAction(f"    {item.branch}: csak fent van – lejönne (új helyi ág)")
+                    act.setEnabled(False)
+                    continue
+                marks = " ".join(m for m in (f"↓{item.behind} lejönne" if item.behind else "",
+                                             f"↑{item.ahead} felmenne" if item.ahead else "") if m)
+                act = menu.addAction(f"ⓘ  {item.branch}: {marks} – commitok megtekintése…")
+                act.setToolTip("Commitonként, az előtte / utána állapottal – csak megmutatja, semmit nem tölt le")
+                act.triggered.connect(lambda _c=False, b=item.branch, r=remote: self._compare_branch(r, b))
+            if not items:
+                none = menu.addAction("    Nincs eltérés – minden ág egyezik (a legutóbbi letöltés szerint)")
+                none.setEnabled(False)
+            menu.addSeparator()
+        menu.addActions([self.fetch_button, self.pull_button, self.push_button])
+
+    def _compare_branch(self, remote: str, branch: str) -> None:
+        if self.root is None:
+            return
+        from ui.branch_compare import BranchCompareDialog
+
+        BranchCompareDialog(self, self.root, branch, remote).exec()
 
     def do_sync(self) -> None:
         """⇅ Szinkronizálás: letöltés, majd minden ág: ↓ előrelép / + új helyi pár /
