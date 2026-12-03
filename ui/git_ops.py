@@ -148,15 +148,38 @@ def _log(root: Path, *args: str) -> list[CommitInfo]:
     return commits
 
 
-def ahead_count(root: Path, source: str, target: str) -> int | None:
-    """Hány commit van a source ágban, ami a target ágban még nincs. A már
-    kiválogatott (cherry-pick) commitokat nem számolja: sem az azonos változtatásúakat,
-    sem azokat, amiket a PyStudio vitt át (picked_commits)."""
-    ok, out = run_git(root, "rev-list", "--right-only", "--cherry-pick", f"{target}...{source}")
+# Ágonként saját verziófájlok (verziószám, csatorna): az ezeket egyedül módosító commit
+# nem „új munka” – az Áthozás számlálója és a kiválogató lista nem mutatja.
+VERSION_FILES = frozenset({"app_version.py", "version_info.py"})
+
+
+def new_work(root: Path, target: str, source: str) -> list[str] | None:
+    """A source ág valódi új munkája a target-hez képest (SHA-k, a legújabb elöl). Kimarad:
+    - aminek tartalomra azonos másolata már megvan a target-en (git --cherry-pick),
+    - az összefésülő (merge) commit – a tartalma a beszámolt commitokból jön,
+    - ami csak a verziófájlt módosítja (VERSION_FILES – ágonként saját),
+    - amit a PyStudio már kiválogatott ide (picked_commits)."""
+    ok, out = run_git(root, "log", "--right-only", "--cherry-pick", "--no-merges", "--name-only",
+                      "--format=%x1e%H", f"{target}...{source}", strip=False)
     if not ok:
         return None
     picked = picked_commits(root, target)
-    return sum(1 for sha in out.split() if sha not in picked)
+    shas = []
+    for record in out.split("\x1e"):
+        lines = [line for line in record.strip().splitlines() if line]
+        if not lines:
+            continue
+        sha, files = lines[0], lines[1:]
+        if sha in picked or (files and all(f in VERSION_FILES for f in files)):
+            continue
+        shas.append(sha)
+    return shas
+
+
+def ahead_count(root: Path, source: str, target: str) -> int | None:
+    """Hány valódi új commit van a source ágban a target-hez képest (lásd new_work)."""
+    shas = new_work(root, target, source)
+    return None if shas is None else len(shas)
 
 
 def branch_path(root: Path, branches: list[str]) -> list[tuple[str, str, int | None]]:
@@ -658,15 +681,15 @@ def incoming_details(root: Path, source: str) -> list[IncomingCommit]:
                       f"HEAD...{source}", strip=False)
     if not ok:
         return []
-    _ok, current = run_git(root, "branch", "--show-current")
-    picked = picked_commits(root, current)
+    # Csak a valódi új munka (mint az Áthozás számlálója): másolat, merge, csak-verzió nélkül
+    wanted = set(new_work(root, "HEAD", source) or [])
     items = []
     for record in out.split("\x1e"):
         fields = record.strip("\n").split("\x1f")
         if len(fields) != 6:
             continue
         sha, short, subject, body, at, parents = fields
-        if sha in picked:
+        if sha not in wanted:
             continue
         when = human_time(int(at)) if at.isdigit() else at
         items.append(IncomingCommit(sha, short, subject, body.strip(), when, len(parents.split()) > 1))
