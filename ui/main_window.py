@@ -2393,19 +2393,26 @@ class MiniIDE(QMainWindow):
     def launch_build_backup(self):
         """A Build and Backup külön program – csak elindítjuk (telepítve vagy forrásból)."""
         exe = shutil.which("build-gui")
-        source = Path.home() / "Projects-helyi" / "Build-GUI" / "main.py"
+        # Forrásból: a PyStudio melletti Build-GUI mappa (akármi a szülőmappa neve),
+        # vagy a ~/Projects/Build-GUI
+        candidates = [
+            Path(__file__).resolve().parents[2] / "Build-GUI" / "main.py",
+            Path.home() / "Projects" / "Build-GUI" / "main.py",
+        ]
+        source = next((c for c in candidates if c.is_file()), None)
         if exe:
             ok = QProcess.startDetached(exe, [])
-        elif source.is_file():
+        elif source is not None:
             ok = QProcess.startDetached("python3", [str(source)], str(source.parent))
         else:
             ok = False
         ok = ok[0] if isinstance(ok, tuple) else ok
         if not ok:
+            places = ", ".join(str(c) for c in dict.fromkeys(candidates))
             QMessageBox.warning(
                 self, "Build and Backup",
                 "Nem találom a Build and Backup programot (build-gui).\n"
-                f"Keresett helyek: build-gui parancs, {source}",
+                f"Keresett helyek: build-gui parancs, {places}",
             )
 
     def _after_branch_change(self, message: str):
