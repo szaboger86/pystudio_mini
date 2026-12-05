@@ -2,7 +2,8 @@
 
 ## Futtatás
 
-- **F5**: a nyitott `.py` fájl futtatása – a Beállítások → Futtatás szerint a beépített
+- **F5**: a nyitott `.py` fájl futtatása a kiválasztott Pythonnal, egy `.sh` szkripté
+  bash-sel – a Beállítások → Futtatás szerint a beépített
   terminálban (alapértelmezett) vagy külső terminálablakban (**Ctrl+F5**).
 - A terminálban a futás elején szürke fejléc mutatja, **mi fut és hol**, a végén a
   **kilépési kódot** (`0` = hibátlan). Egy grafikus program (pl. PySide-ablak) magától
@@ -14,6 +15,12 @@
 Az állapotsor jobb szélén: melyik Python fut. A projekt `.venv` mappáját magától
 felismeri; kattintásra választható másik értelmező, vagy új venv hozható létre.
 A terminál a venv-et aktiválva indul.
+
+**Venv-építő szkript:** ha a projekt gyökerében van `build_venv.sh` (vagy
+`install-venv.sh`), a **Futtatás** menüből és az értelmező-menüből is elindítható
+(*build_venv.sh futtatása*). A beépített terminálban fut, utána a program magától
+átáll az elkészült `.venv`-re. Futtatási jog (`chmod +x`) nem kell hozzá, és a
+`.desktop`-indítóval ellentétben nem számít, hol van a projektmappa.
 
 ## A beépített terminál
 

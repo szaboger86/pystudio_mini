@@ -23,6 +23,8 @@ LOQ) között is ott folytatható a munka, ahol abbahagytad – GitHubon kereszt
 ## Futtatás és eszközök
 
 - Futtatás a beépített terminálban (fejléc: mi fut, hol; kilépési kód), venv-kezelés
+- `.sh` szkriptek futtatása (F5), a projekt `build_venv.sh` / `install-venv.sh` szkriptje a
+  Futtatás menüből
 - Ruff: ellenőrzés és formázás, ErrorLens (hiba a sor végén), Problémák panel
 - Markdown / HTML élő előnézet
 - Beépített terminál (görgetés, másolás / beillesztés, gyorsmenü)
