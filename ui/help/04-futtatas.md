@@ -16,6 +16,12 @@ Az állapotsor jobb szélén: melyik Python fut. A projekt `.venv` mappáját ma
 felismeri; kattintásra választható másik értelmező, vagy új venv hozható létre.
 A terminál a venv-et aktiválva indul.
 
+**Telepítés gomb:** ha a projektnek még nincs venv-je, az állapotsoron a Python mellett
+megjelenik a **Telepítés** gomb. Ha a projektben van `build_venv.sh` vagy
+`install-venv.sh`, azt futtatja (a gombon a neve is látszik); ha nincs, létrehozza a
+`.venv`-et, és telepíti a `requirements.txt` csomagjait. Amint elkészült a venv, a gomb
+eltűnik, és a program átáll rá.
+
 **Venv-építő szkript:** ha a projekt gyökerében van `build_venv.sh` (vagy
 `install-venv.sh`), a **Futtatás** menüből és az értelmező-menüből is elindítható
 (*build_venv.sh futtatása*). A beépített terminálban fut, utána a program magától

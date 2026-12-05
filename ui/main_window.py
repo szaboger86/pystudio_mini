@@ -962,6 +962,14 @@ class MiniIDE(QMainWindow):
         self.venv_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.venv_button.setMenu(self.venv_menu)
 
+        # Csak akkor látszik, ha a projektnek még nincs venv-je: egy kattintással telepít
+        self.venv_install_button = QToolButton()
+        self.venv_install_button.setAutoRaise(True)
+        self.venv_install_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.venv_install_button.setIconSize(QSize(16, 16))
+        self.venv_install_button.setText("Telepítés")
+        self.venv_install_button.clicked.connect(self.install_project_venv)
+
         # Nagyítás: [−] [100%] [+] – a százalékra kattintva vissza az eredeti méretre
         zoom_box = QWidget()
         zoom_layout = QHBoxLayout(zoom_box)
@@ -987,6 +995,7 @@ class MiniIDE(QMainWindow):
         bar.addPermanentWidget(zoom_box)
         bar.addPermanentWidget(self.ruff_label)
         bar.addPermanentWidget(self.venv_button)
+        bar.addPermanentWidget(self.venv_install_button)
         self._refresh_interpreter_status()
         self._update_cursor_label()
         self._apply_icons()  # a git gomb ikonja (az eszköztár előbb épült fel)
@@ -1621,6 +1630,35 @@ class MiniIDE(QMainWindow):
             self.venv_button.setIcon(themed_icon("dialog-warning", dark, lambda: QIcon()))
             self.venv_button.setText(f"Nincs venv · Python {version}{mode}")
         self.venv_button.setToolTip(f"Használt értelmező:\n{python}\n\nKattints a módosításhoz")
+        self._refresh_venv_install_button()
+
+    def _refresh_venv_install_button(self):
+        """A „Telepítés” gomb: csak projektben, és csak ha még nincs venv-je."""
+        root = self.project_root
+        show = root is not None and not find_project_venvs(root)
+        self.venv_install_button.setVisible(show)
+        if not show:
+            return
+        script = find_setup_script(root)
+        building = self._venv_watch.isActive()
+        self.venv_install_button.setEnabled(not building)
+        if building:
+            text = "Telepítés folyamatban…"
+        elif script is not None:
+            text = f"Telepítés ({script.name})"
+        else:
+            text = "Telepítés"
+        self.venv_install_button.setText(text)
+        self.venv_install_button.setIcon(
+            themed_icon("system-software-install", is_dark(), lambda: QIcon())
+        )
+        if script is not None:
+            how = f"A projekt {script.name} szkriptjét futtatja a beépített terminálban."
+        elif (root / "requirements.txt").exists():
+            how = "Létrehozza a .venv mappát, és telepíti a requirements.txt csomagjait."
+        else:
+            how = "Létrehozza a .venv mappát (requirements.txt nincs a projektben)."
+        self.venv_install_button.setToolTip(f"A projektnek még nincs virtuális környezete.\n{how}")
 
     def _menu_header(self, menu: QMenu, text: str):
         """Csoportcím a menüben: elválasztó + félkövér, színes felirat térközzel.
@@ -1781,6 +1819,29 @@ class MiniIDE(QMainWindow):
         name = script.name if script else "build_venv.sh"
         self.setup_script_action.setText(f"{name} futtatása (venv építése)")
         self.setup_script_action.setEnabled(script is not None)
+
+    def install_project_venv(self):
+        """Az állapotsor „Telepítés” gombja: build_venv.sh, ha van; különben .venv +
+        requirements.txt, egy menetben a beépített terminálban."""
+        root = self.project_root
+        if root is None:
+            return
+        if find_setup_script(root) is not None:
+            self.run_setup_script()
+        else:
+            python = shlex.quote(str(system_python()))
+            command = (
+                f"clear; cd {shlex.quote(str(root))} && {python} -m venv .venv "
+                "&& source .venv/bin/activate"
+            )
+            if (root / "requirements.txt").exists():
+                command += " && python -m pip install -r requirements.txt"
+            command += " && echo '✔ .venv kész és aktiválva'"
+            self.show_terminal_panel()
+            self.terminal.run_command(command)
+            self._venv_watch_left = 600
+            self._venv_watch.start()
+        self._refresh_venv_install_button()
 
     def run_setup_script(self):
         """A projekt build_venv.sh-ja a beépített terminálban; utána frissül az értelmező."""
