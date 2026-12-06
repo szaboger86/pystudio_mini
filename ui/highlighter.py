@@ -204,3 +204,157 @@ class MarkdownHighlighter(QSyntaxHighlighter):
                 fmt = QTextCharFormat(fmt)
                 fmt.merge(self.quote)
             self.setFormat(start, end - start, fmt)
+
+
+# --------------------------------------------------------------- CSS / QSS
+
+CSS_TOKEN = re.compile(
+    r"(?P<comment>/\*)"
+    r'|(?P<string>"(?:[^"\\]|\\.)*"?|\'(?:[^\'\\]|\\.)*\'?)'
+    r"|(?P<punct>[{};])"
+)
+CSS_AT_RULE = re.compile(r"@[\w-]+")
+CSS_PSEUDO = re.compile(r"::?[\w-]+")
+CSS_VALUE = re.compile(
+    r"(?P<important>!\s*important\b)"
+    r"|(?P<hex>#[0-9A-Fa-f]{3,8}\b)"
+    r"|(?P<func>[\w-]+(?=\())"
+    r"|(?P<var>--[\w-]+)"
+    r"|(?P<number>(?<![\w-])-?(?:\d+\.?\d*|\.\d+)(?:%|[A-Za-z]+)?)"
+)
+
+
+class CssHighlighter(QSyntaxHighlighter):
+    """CSS- és QSS-kiemelés: szelektor, :pszeudo, @szabály, tulajdonság, érték (szám, mértékegység,
+    #színkód, függvény, var(--változó), !important), string és /* többsoros */ komment.
+
+    A blokk-állapot a kapcsos zárójelek mélységét és a nyitott kommentet tárolja
+    (mélység * 2 + komment), így a @media-n belüli szabályok és a többsoros
+    deklarációk is jól színeződnek."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._build_formats()
+        theme_signals.changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self):
+        self._build_formats()
+        self.rehighlight()
+
+    @staticmethod
+    def _fmt(key: str, bold: bool = False, italic: bool = False) -> QTextCharFormat:
+        fmt = QTextCharFormat()
+        fmt.setForeground(color(key))
+        if bold:
+            fmt.setFontWeight(QFont.Weight.Bold)
+        fmt.setFontItalic(italic)
+        return fmt
+
+    def _build_formats(self):
+        self.selector = self._fmt("syntax-definition")
+        self.pseudo = self._fmt("syntax-keyword")
+        self.at_rule = self._fmt("syntax-keyword", bold=True)
+        self.prop = self._fmt("syntax-keyword")
+        self.number = self._fmt("syntax-number")
+        self.func = self._fmt("syntax-definition")
+        self.important = self._fmt("syntax-keyword", bold=True)
+        self.string = self._fmt("syntax-string")
+        self.comment = self._fmt("syntax-comment", italic=True)
+
+    def highlightBlock(self, text: str):
+        prev = self.previousBlockState()
+        in_comment = prev >= 0 and bool(prev & 1)
+        depth = prev >> 1 if prev >= 0 else 0
+        pieces: list[tuple[int, int]] = []  # a folyó szegmens kódrészei (komment/string nélkül)
+        pos = 0
+
+        while pos <= len(text):
+            if in_comment:
+                close = text.find("*/", pos)
+                end = len(text) if close == -1 else close + 2
+                self.setFormat(pos, end - pos, self.comment)
+                if close == -1:
+                    break
+                in_comment = False
+                pos = end
+                continue
+
+            match = CSS_TOKEN.search(text, pos)
+            if match is None:
+                pieces.append((pos, len(text)))
+                break
+            pieces.append((pos, match.start()))
+            pos = match.end()
+            kind = match.lastgroup
+            if kind == "comment":
+                in_comment = True
+                pos = match.start()
+            elif kind == "string":
+                self.setFormat(match.start(), pos - match.start(), self.string)
+            else:
+                punct = match.group()
+                if punct == "{":
+                    self._segment(text, pieces, "selector")
+                    depth += 1
+                elif punct == ";":
+                    self._segment(text, pieces, "declaration" if depth else "selector")
+                else:  # }
+                    self._segment(text, pieces, "declaration")
+                    depth = max(depth - 1, 0)
+                pieces = []
+
+        # A sor végén nyitva maradt szegmens: kapcsoson kívül szelektor (pl. „h1,”),
+        # belül deklaráció, kivéve ha vesszőre végződik (több soros szelektorlista).
+        code = "".join(text[s:e] for s, e in pieces).strip()
+        if code:
+            if depth == 0 or code.endswith(","):
+                self._segment(text, pieces, "selector")
+            else:
+                self._segment(text, pieces, "declaration")
+
+        self.setCurrentBlockState(depth * 2 + int(in_comment))
+
+    def _segment(self, text: str, pieces: list[tuple[int, int]], kind: str):
+        if kind == "selector":
+            at_rule = "".join(text[s:e] for s, e in pieces).lstrip().startswith("@")
+            for start, end in pieces:
+                part = text[start:end]
+                if at_rule:
+                    # @media (…), @import url(…): a szabály neve kiemelve, a paraméter értékként
+                    self._values(part, start)
+                    for m in CSS_AT_RULE.finditer(part):
+                        self.setFormat(start + m.start(), m.end() - m.start(), self.at_rule)
+                    continue
+                if part.strip():
+                    self.setFormat(start, end - start, self.selector)
+                if "(" in part:  # :not(.x), :nth-child(2n)
+                    self._values(part, start)
+                for m in CSS_PSEUDO.finditer(part):
+                    self.setFormat(start + m.start(), m.end() - m.start(), self.pseudo)
+            return
+
+        # Deklaráció: az első kettőspontig tulajdonság, utána érték
+        in_value = False
+        for start, end in pieces:
+            part = text[start:end]
+            value_from = 0
+            if not in_value:
+                colon = part.find(":")
+                if colon == -1:
+                    self.setFormat(start, end - start, self.prop)
+                    continue
+                self.setFormat(start, colon, self.prop)
+                in_value = True
+                value_from = colon + 1
+            self._values(part[value_from:], start + value_from)
+
+    def _values(self, part: str, offset: int):
+        for m in CSS_VALUE.finditer(part):
+            fmt = {
+                "important": self.important,
+                "hex": self.number,
+                "func": self.func,
+                "var": self.func,
+                "number": self.number,
+            }[m.lastgroup]
+            self.setFormat(offset + m.start(), m.end() - m.start(), fmt)

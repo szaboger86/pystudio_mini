@@ -30,7 +30,7 @@ from ui.checks import python_check
 from ui.completion import CompletionPopup
 from ui.find_bar import FindBar
 from ui.fonts import editor_font
-from ui.highlighter import MarkdownHighlighter, PythonHighlighter
+from ui.highlighter import CssHighlighter, MarkdownHighlighter, PythonHighlighter
 from ui.indent import indent_width
 from ui.invisibles import SUSPICIOUS_RE, suspicious
 from ui.linter import RuffLinter, is_error
@@ -163,6 +163,8 @@ class CodeEditor(QPlainTextEdit):
 
         if self.file_path.suffix.lower() in (".md", ".markdown"):
             self.highlighter = MarkdownHighlighter(self.document())
+        if self.file_path.suffix.lower() in (".css", ".qss"):
+            self.highlighter = CssHighlighter(self.document())
         if self.file_path.suffix == ".py":
             self.highlighter = PythonHighlighter(self.document())
             self.linter = RuffLinter(self)
