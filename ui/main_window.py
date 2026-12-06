@@ -919,6 +919,8 @@ class MiniIDE(QMainWindow):
         )
         if hasattr(self, "venv_button"):
             self._refresh_interpreter_status()  # a venv-ikon is a színmódhoz igazodjon
+        if hasattr(self, "git"):
+            self._update_git_badge(self.git.info)  # a pötty színe is a színmódhoz igazodjon
 
     def _setup_statusbar(self):
         bar = self.statusBar()
@@ -2024,6 +2026,7 @@ class MiniIDE(QMainWindow):
 
     def _on_git_info(self, info: GitInfo | None):
         self._update_conflict_bar()
+        self._update_git_badge(info)
         if hasattr(self, "git_panel"):
             branch = info.branch if info else None
             if self.git_panel.root != self.git.root:
@@ -2065,6 +2068,21 @@ class MiniIDE(QMainWindow):
             tip.append(f"Követett ág: {info.upstream} (előtte {info.ahead}, mögötte {info.behind})")
         tip.append("\nKattints az ágváltáshoz")
         button.setToolTip("\n".join(tip))
+
+    def _update_git_badge(self, info: GitInfo | None):
+        """Pötty a bal oldali Git ikonon: kék = nem commitolt változás, piros = ütközés."""
+        if info is None or info.clean:
+            self.project_tree.set_view_badge(1, None, "Git" + ("" if info is None else " – nincs változás"))
+            return
+        parts = []
+        if info.conflicts:
+            parts.append(f"{info.conflicts} ütközés")
+        if info.changed:
+            parts.append(f"{info.changed} módosított")
+        if info.untracked:
+            parts.append(f"{info.untracked} új")
+        key = "diag-error" if info.conflicts else "menu-header"
+        self.project_tree.set_view_badge(1, color(key), "Git – " + ", ".join(parts))
 
     def _build_git_menu(self):
         menu = self.git_menu
