@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=pystudio_mini venv build
+Name[hu_HU]=pystudio_mini venv build
+Comment=Python venv + függőségek telepítése/frissítése ehhez: pystudio_mini
+Comment[hu_HU]=Python venv + függőségek telepítése/frissítése ehhez: pystudio_mini
+Exec=konsole -e bash -c "\\"\\$(dirname \\"\\$1\\")/build_venv.sh\\"; echo; read -n1 -s -r -p 'Nyomj meg egy billentyűt a bezáráshoz...'" _ %k
+Icon=system-software-install
+Terminal=false
+Categories=Development;
+StartupNotify=true
