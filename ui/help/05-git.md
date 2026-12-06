@@ -90,7 +90,7 @@ gépen: **Fájl → Projekt letöltése a GitHubról…**. A lista a GitHubon l�
 tárolódat mutatja; alapból csak azokat, amelyek **ezen a gépen még nincsenek meg**
 (a meglévők mellett `✔` és a mappájuk – ott a gomb: *Megnyitás*). Kiválasztod,
 **⇣ Letöltés és megnyitás** – a projekt a megszokott mappába kerül (pl.
-`~/Projects-helyi/`; *Másik mappa…*-val átállítható, megjegyzi), és rögtön megnyílik.
+`~/Projects/`; *Másik mappa…*-val átállítható, megjegyzi), és rögtön megnyílik.
 Utána a **⇅ Szinkronizálás** ugyanúgy működik, mint a többinél.
 
 Több projekt egyszerre: pipáld ki őket (vagy **Összes kijelölése** alul) – egymás után
