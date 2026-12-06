@@ -283,6 +283,10 @@ class MiniIDE(QMainWindow):
             self.view_hover_action.setEnabled(False)
             self.view_hover_action.setText("Súgó rámutatáskor – telepítsd: sudo apt install python3-jedi")
         self.view_minimap_action = view_toggle("Minimap (kódtérkép)", self._set_minimap_visible)
+        self.view_git_gutter_action = view_toggle("Git-jelzés a sorszámoknál", self._set_git_gutter_enabled)
+        self.view_git_gutter_action.setToolTip(
+            "Zöld: új sor, kék: módosított, piros háromszög: törölt sorok – az utolsó commithoz képest"
+        )
         self.view_completion_action = view_toggle(
             "Kódkiegészítés gépelés közben", lambda on: view_prefs.set_enabled(view_prefs.COMPLETION, on)
         )
@@ -568,6 +572,7 @@ class MiniIDE(QMainWindow):
         view_menu.addAction(self.view_ruff_action)
         view_menu.addAction(self.view_lens_action)
         view_menu.addAction(self.view_hover_action)
+        view_menu.addAction(self.view_git_gutter_action)
         view_menu.addAction(self.view_completion_action)
         invisible_menu = self.invisible_menu = view_menu.addMenu("Láthatatlan karakterek")
         invisible_menu.setToolTipsVisible(True)
@@ -686,7 +691,8 @@ class MiniIDE(QMainWindow):
                          "-preview_action", "view_minimap_action")),
             ("Nagyítás", ("zoom_in_action", "zoom_out_action", "zoom_reset_action")),
             ("Kódsegítség", ("view_ruff_action", "view_lens_action", "view_hover_action",
-                             "view_completion_action", "@invisible_menu|Láthatatlan karakterek")),
+                             "view_completion_action", "view_git_gutter_action",
+                             "@invisible_menu|Láthatatlan karakterek")),
             ("Eszköztár", ("@toolbar_menu|Eszköztár mód",)),
         )),
         ("Futtatás", (
@@ -781,6 +787,7 @@ class MiniIDE(QMainWindow):
             (self.view_hover_action, view_prefs.HOVER, None),
             (self.preview_action, view_prefs.PREVIEW, self.preview.setVisible),
             (self.view_minimap_action, view_prefs.MINIMAP, None),
+            (self.view_git_gutter_action, view_prefs.GIT_GUTTER, None),
             (self.view_completion_action, view_prefs.COMPLETION, None),
         ):
             on = view_prefs.enabled(key)
@@ -867,6 +874,25 @@ class MiniIDE(QMainWindow):
             window.view_hover_action.blockSignals(True)
             window.view_hover_action.setChecked(on)
             window.view_hover_action.blockSignals(False)
+
+    @staticmethod
+    def _set_git_gutter_enabled(on: bool):
+        """Nézet → Git-jelzés a sorszámoknál – minden ablakban, minden szerkesztőre."""
+        view_prefs.set_enabled(view_prefs.GIT_GUTTER, on)
+        for window in _windows:
+            window.view_git_gutter_action.blockSignals(True)
+            window.view_git_gutter_action.setChecked(on)
+            window.view_git_gutter_action.blockSignals(False)
+            for editor in window._all_editors():
+                editor.update_git_marks()
+
+    def _all_editors(self) -> list[CodeEditor]:
+        return [w for i in range(self.tabs.count()) if isinstance(w := self.tabs.widget(i), CodeEditor)]
+
+    def _git_base_key(self) -> object:
+        """A szerkesztők HEAD-változatának gyorsítótár-kulcsa: commit / ágváltásra változik."""
+        info = self.git.info
+        return ("git", str(info.root), info.commit) if info else ("nincs-git", str(self.project_root))
 
     @staticmethod
     def _set_minimap_visible(on: bool):
@@ -1290,6 +1316,7 @@ class MiniIDE(QMainWindow):
         editor.eol = eol
         editor.setPlainText(content)
         editor.is_dirty = False
+        editor.refresh_git_base(self._git_base_key())
         editor.document().modificationChanged.connect(
             lambda _modified, ed=editor: self._update_tab_title(ed)
         )
@@ -2123,6 +2150,9 @@ class MiniIDE(QMainWindow):
 
     def _on_git_info(self, info: GitInfo | None):
         self._update_conflict_bar()
+        key = self._git_base_key()
+        for editor in self._all_editors():
+            editor.refresh_git_base(key)
         self._update_git_badge(info)
         if hasattr(self, "git_panel"):
             branch = info.branch if info else None

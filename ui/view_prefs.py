@@ -16,6 +16,7 @@ PROJECT_TREE = "view/project_tree"
 PREVIEW = "view/preview"
 COMPLETION = "view/completion"  # kódkiegészítés gépelés közben (ui/completion.py)
 MINIMAP = "view/minimap"  # kódtérkép a szerkesztő jobb szélén (ui/minimap.py)
+GIT_GUTTER = "view/git_gutter"  # git-jelzés a sorszámoknál (ui/git_gutter.py)
 TOOLBAR_MODE = "view/toolbar_mode"  # "standard" | "ribbon" (szalag, ui/ribbon.py)
 
 _DEFAULTS = {
@@ -28,6 +29,7 @@ _DEFAULTS = {
     PREVIEW: False,
     MINIMAP: False,
     COMPLETION: True,
+    GIT_GUTTER: True,
 }
 
 
