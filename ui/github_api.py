@@ -215,7 +215,7 @@ class RepoFetcher(QObject):
 
 def default_clone_dir(recent: list[Path]) -> Path:
     """Hova kerüljön az új projekt: a legutóbbi projektek leggyakoribb szülőmappája
-    (pl. ~/Projects-helyi); ha nincs ilyen: ~/Projects."""
+    (pl. ~/Projects); ha nincs ilyen: ~/Projects."""
     parents = Counter(p.parent for p in recent if p.parent.is_dir())
     if parents:
         return parents.most_common(1)[0][0]

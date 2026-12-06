@@ -9,10 +9,10 @@ Fájl → Projekt letöltése a GitHubról… – a GitHubon lévő tárolók li
     │  Név                    Láthatóság  Módosítva   Ezen a gépen           │
     │  ☑ Build-GUI            nyilvános   tegnap      —                       │
     │  ☑ Filmek-Adatbazis     nyilvános   ma          ⚠ … nincs összekötve    │
-    │    pystudio_mini        nyilvános   ma          ✔ ~/Projects-helyi/…   │
-    │ Hova: [ ~/Projects-helyi                         ] [Tallózás…]         │
-    │ → ~/Projects-helyi/Build-GUI                                           │
-    │ ☑ Összes kijelölése              ☑ Megnyitás letöltés után             │
+    │    pystudio_mini        nyilvános   ma          ✔ ~/Projects/…          │
+    │ Hova: [ ~/Projects                                ] [Tallózás…]         │
+    │ → ~/Projects/Build-GUI                                                  │
+    │ ☑ Összes kijelölése              ☑ Megnyitás letöltés után              │
     │ ▒▒▒▒▒▒ 1/2: Letöltés: Build-GUI…  letöltés 45%                          │
     │                                   [Mégse]  [⇣ Letöltés (2)]             │
     └────────────────────────────────────────────────────────────────────────┘
