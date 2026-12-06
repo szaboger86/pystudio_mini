@@ -25,7 +25,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QPlainTextEdit, QTextEdit, QToolTip, QWidget
 
-from ui import explain, fonts, hover, view_prefs
+from ui import explain, fonts, hover, line_endings, view_prefs
 from ui.checks import python_check
 from ui.completion import CompletionPopup
 from ui.find_bar import FindBar
@@ -121,6 +121,8 @@ class CodeEditor(QPlainTextEdit):
         # A fájl nem létezik a lemezen (törölve / ágváltás után ezen az ágon nincs);
         # a fül ilyenkor áthúzva, pirosan látszik (ui/tabs.py)
         self.file_missing = False
+        # A fájl eredeti sorvége (ui/line_endings.py): mentéskor ezzel írjuk vissza
+        self.eol = line_endings.LF
         self._diag_ranges = []
         self._last_diagnostics: list | None = None
         self._sources: dict[str, list] = {"python": [], "ruff": []}
@@ -601,9 +603,10 @@ class CodeEditor(QPlainTextEdit):
     def reload_from_disk(self) -> bool:
         """Újratölti a fájlt (pl. git ágváltás után). True, ha változott a tartalom."""
         try:
-            content = self.file_path.read_text(encoding="utf-8")
+            content, eol = line_endings.read(self.file_path)
         except (OSError, UnicodeDecodeError):
             return False
+        self.eol = eol
         if content == self.toPlainText():
             return False
         self.replace_text(content)

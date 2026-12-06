@@ -21,7 +21,7 @@ csomagkészítés és célzott AI-segédek.
 | Szerkesztő (középen) | fülek, alattuk a fájl helye a projektben |
 | Alsó panel | Terminál és Problémák (Ctrl+J: ki/be) |
 | Jobb oldal | Előnézet (Markdown, HTML) és Magyarázat / ✨ AI |
-| Állapotsor | git-ág, üzenetek, sor/oszlop, nagyítás, Ruff, venv |
+| Állapotsor | git-ág, üzenetek, sor/oszlop, sorvég (LF/CRLF), nagyítás, Ruff, venv |
 
 Lásd még: [Szerkesztés](help:szerkeszto), [Futtatás és terminál](help:futtatas),
 [Jelek és rövidítések](legend:).
