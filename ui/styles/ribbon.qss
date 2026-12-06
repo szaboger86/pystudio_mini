@@ -1,0 +1,103 @@
+/* ==========================================================================
+   Szalag (ribbon) eszköztár – ui/ribbon.py
+   Hófehér, MS Office-szerű; a program többi része marad a választott stílusban.
+   Mindhárom stílushoz (Breeze, Modern, Klasszikus) hozzáfűződik a világos QSS
+   végére, így sötét módban a to_dark_qss ezt is sötétre alakítja (a sötét
+   ikonok fehér szalagon nem látszanának).
+   ========================================================================== */
+
+QToolBar#ribbonToolBar {
+    background: #ffffff;
+    border: none;
+    border-bottom: 1px solid #d5d5d5;
+    padding: 0px;
+    margin: 0px;
+    spacing: 0px;
+}
+
+#ribbonBar,
+#ribbonTopRow,
+#ribbonStack,
+#ribbonPage {
+    background: #ffffff;
+}
+
+/* --- Fájl gomb: Office-kék felirat --- */
+#ribbonBar QToolButton#ribbonFileButton {
+    color: #2b579a;
+    font-weight: bold;
+    background: transparent;
+    border: none;
+    border-bottom: 3px solid transparent;
+    padding: 5px 12px 4px 12px;
+}
+#ribbonBar QToolButton#ribbonFileButton:hover {
+    background: #eaf1fb;
+}
+#ribbonBar QFrame#ribbonGroup QToolButton::menu-indicator {
+    image: none;
+    width: 0px;
+}
+#ribbonBar QToolButton#ribbonFileButton::menu-indicator {
+    image: none;
+    width: 0px;
+}
+
+/* --- Fülek: aláhúzással jelölt aktív fül, mint az új Office-ban --- */
+#ribbonBar QTabBar#ribbonTabs {
+    background: #ffffff;
+}
+#ribbonBar QTabBar#ribbonTabs::tab {
+    background: #ffffff;
+    color: #323130;
+    border: none;
+    border-bottom: 3px solid transparent;
+    padding: 5px 12px 4px 12px;
+    margin: 0px 2px 0px 0px;
+}
+#ribbonBar QTabBar#ribbonTabs::tab:hover {
+    background: #f3f2f1;
+}
+#ribbonBar QTabBar#ribbonTabs::tab:selected {
+    color: #2b579a;
+    font-weight: bold;
+    border-bottom: 3px solid #2b579a;
+}
+
+/* --- Csoportok: jobb oldali vékony elválasztó, alul a csoport neve --- */
+#ribbonBar QFrame#ribbonGroup {
+    background: #ffffff;
+    border: none;
+    border-right: 1px solid #e1dfdd;
+    margin: 2px 0px 4px 0px;
+}
+#ribbonBar QLabel#ribbonGroupTitle {
+    color: #605e5c;
+    background: transparent;
+    font-size: 8pt;
+    padding: 0px 2px 1px 2px;
+}
+
+/* --- Gombok: alapból keret nélkül, rámutatva halványkék --- */
+#ribbonBar QFrame#ribbonGroup QToolButton {
+    background: transparent;
+    color: #323130;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 2px 6px;
+}
+#ribbonBar QFrame#ribbonGroup QToolButton[ribbonSize="large"] {
+    padding: 4px 6px 2px 6px;
+}
+#ribbonBar QFrame#ribbonGroup QToolButton:hover {
+    background: #eaf1fb;
+    border-color: #c7dcf5;
+}
+#ribbonBar QFrame#ribbonGroup QToolButton:pressed,
+#ribbonBar QFrame#ribbonGroup QToolButton:checked {
+    background: #cfe2f8;
+    border-color: #9fc3ee;
+}
+#ribbonBar QFrame#ribbonGroup QToolButton:disabled {
+    color: #a19f9d;
+}

@@ -90,6 +90,7 @@ from ui.preview import PreviewPanel, preview_kind
 from ui.problems import ProblemsPanel
 from ui.progress_widgets import ClassicProgress, KnightRiderBar
 from ui.project_tree import ProjectTreeWidget
+from ui.ribbon import RibbonBar
 from ui.search_panel import SearchPanel
 from ui.settings import (
     TOOLBAR_STYLES,
@@ -334,13 +335,13 @@ class MiniIDE(QMainWindow):
         self.fix_invisibles_action.triggered.connect(self.fix_invisibles_in_current)
         view_prefs.editor_prefs.changed.connect(self._sync_invisible_actions)
 
-        # Eszköztár: mód (standard / szalag – később) és szövegstílus
+        # Eszköztár: mód (standard / szalag – ui/ribbon.py) és szövegstílus
         self.toolbar_mode_group = QActionGroup(self)
         self.toolbar_standard_action = QAction("Standard eszköztár", self, checkable=True)
-        self.toolbar_ribbon_action = QAction("Szalag / ribbon (hamarosan)", self, checkable=True)
-        self.toolbar_ribbon_action.setEnabled(False)
-        for action in (self.toolbar_standard_action, self.toolbar_ribbon_action):
+        self.toolbar_ribbon_action = QAction("Szalag (ribbon)", self, checkable=True)
+        for action, mode in ((self.toolbar_standard_action, "standard"), (self.toolbar_ribbon_action, "ribbon")):
             self.toolbar_mode_group.addAction(action)
+            action.triggered.connect(lambda _c=False, md=mode: self._set_toolbar_mode(md))
         self.toolbar_standard_action.setChecked(True)
 
         self.toolbar_style_group = QActionGroup(self)
@@ -520,7 +521,7 @@ class MiniIDE(QMainWindow):
     def _setup_menubar(self):
         menubar = self.menuBar()
 
-        file_menu = menubar.addMenu("Fájl")
+        file_menu = self.file_menu = menubar.addMenu("Fájl")
         file_menu.addAction(self.new_file_action)
         file_menu.addAction(self.new_folder_action)
         file_menu.addSeparator()
@@ -552,12 +553,12 @@ class MiniIDE(QMainWindow):
         view_menu.addAction(self.view_statusbar_action)
         view_menu.addAction(self.preview_action)
         view_menu.addAction(self.view_minimap_action)
-        zoom_menu = view_menu.addMenu("Nagyítás")
+        zoom_menu = self.zoom_menu = view_menu.addMenu("Nagyítás")
         zoom_menu.addAction(self.zoom_in_action)
         zoom_menu.addAction(self.zoom_out_action)
         zoom_menu.addAction(self.zoom_reset_action)
         view_menu.addSeparator()
-        toolbar_menu = view_menu.addMenu("Eszköztár")
+        toolbar_menu = self.toolbar_menu = view_menu.addMenu("Eszköztár")
         toolbar_menu.addAction(self.toolbar_standard_action)
         toolbar_menu.addAction(self.toolbar_ribbon_action)
         toolbar_menu.addSeparator()
@@ -568,7 +569,7 @@ class MiniIDE(QMainWindow):
         view_menu.addAction(self.view_lens_action)
         view_menu.addAction(self.view_hover_action)
         view_menu.addAction(self.view_completion_action)
-        invisible_menu = view_menu.addMenu("Láthatatlan karakterek")
+        invisible_menu = self.invisible_menu = view_menu.addMenu("Láthatatlan karakterek")
         invisible_menu.setToolTipsVisible(True)
         for action in self.whitespace_actions.values():
             invisible_menu.addAction(action)
@@ -659,13 +660,109 @@ class MiniIDE(QMainWindow):
             button = self.toolbar.widgetForAction(action)
             if isinstance(button, QToolButton):
                 button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
-        self.apply_toolbar_style()
         self._apply_icons()
         theme_signals.changed.connect(self._apply_icons)
+        self._setup_ribbon()
+        self.apply_toolbar_style()
+
+    # Szalag (ribbon) mód: fülek → csoportok → akciók. A menüsor szalag módban rejtve van,
+    # ezért MINDEN menüpontnak itt is szerepelnie kell (új menüpontnál ide is vedd fel).
+    # Elem: akció neve ("-" előtaggal: kis gomb akkor is, ha van ikonja),
+    # vagy "@menü_attribútum|Felirat" lenyíló gomb egy almenühöz.
+    RIBBON_LAYOUT = (
+        ("Kezdőlap", (
+            ("Fájl", ("new_file_action", "open_folder_action", "open_file_action", "save_action")),
+            ("Visszavonás", ("undo_action", "redo_action")),
+            ("Futtatás", ("run_action", "stop_action")),
+            ("Eszközök", ("open_terminal_action", "preview_action")),
+            ("Kiadás", ("build_backup_action",)),
+        )),
+        ("Kód", (
+            ("Keresés", ("find_action", "replace_action", "search_project_action")),
+            ("Javítás", ("format_action", "fix_invisibles_action")),
+        )),
+        ("Nézet", (
+            ("Panelek", ("view_tree_action", "view_panel_action", "view_statusbar_action",
+                         "-preview_action", "view_minimap_action")),
+            ("Nagyítás", ("zoom_in_action", "zoom_out_action", "zoom_reset_action")),
+            ("Kódsegítség", ("view_ruff_action", "view_lens_action", "view_hover_action",
+                             "view_completion_action", "@invisible_menu|Láthatatlan karakterek")),
+            ("Eszköztár", ("@toolbar_menu|Eszköztár mód",)),
+        )),
+        ("Futtatás", (
+            ("Futtatás", ("run_action", "stop_action", "run_terminal_action")),
+            ("Környezet", ("setup_script_action",)),
+            ("Csomag", ("package_action", "build_backup_action")),
+            ("Terminál", ("open_terminal_action", "external_terminal_action")),
+        )),
+        ("Súgó", (
+            ("Súgó", ("help_action", "legend_action", "about_action")),
+        )),
+    )
+
+    def _setup_ribbon(self):
+        """A szalag egy rögzített, saját eszköztárban (#ribbonToolBar) ül a menüsor helyén."""
+        self._update_setup_script_action()  # a gomb már a végleges felirattal készüljön
+        self.ribbon = RibbonBar()
+        self.ribbon.set_file_menu(self.file_menu)
+        for tab_title, groups in self.RIBBON_LAYOUT:
+            page = self.ribbon.add_tab(tab_title)
+            for group_title, names in groups:
+                items = []
+                for name in names:
+                    if name.startswith("@"):
+                        attr, label = name[1:].split("|", 1)
+                        items.append((label, getattr(self, attr), None))
+                    elif name.startswith("-"):
+                        items.append(("small", getattr(self, name[1:])))
+                    else:
+                        items.append(getattr(self, name))
+                self.ribbon.add_group(page, group_title, items)
+        # A Futtatás fülön a venv-szkript neve / elérhetősége frissüljön (mint a menü megnyitásakor)
+        self.ribbon.tab_changed.connect(
+            lambda title: title == "Futtatás" and self._update_setup_script_action()
+        )
+        self.ribbon_toolbar = QToolBar("Szalag")
+        self.ribbon_toolbar.setObjectName("ribbonToolBar")
+        self.ribbon_toolbar.setMovable(False)
+        self.ribbon_toolbar.setFloatable(False)
+        self.ribbon_toolbar.toggleViewAction().setVisible(False)
+        self.ribbon_toolbar.addWidget(self.ribbon)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.ribbon_toolbar)
+        self.ribbon_toolbar.hide()
+        # Rejtett menüsornál a gyorsbillentyűk csak akkor működnek, ha az akciók az ablakon is ott vannak
+        for action in self._menu_actions(self.menuBar()):
+            self.addAction(action)
+
+    def _menu_actions(self, widget) -> list[QAction]:
+        """A menük összes valódi akciója, almenükkel együtt (a tisztán almenüt nyitó
+        „akciók” nélkül; a Visszavonás / Mégis menüjében lévő lépéslista sem kell)."""
+        actions = []
+        for action in widget.actions():
+            if action.isSeparator():
+                continue
+            if action in (self.undo_action, self.redo_action) or action.menu() is None:
+                actions.append(action)
+            else:
+                actions.extend(self._menu_actions(action.menu()))
+        return actions
+
+    def _set_toolbar_mode(self, mode: str):
+        """Nézet → Eszköztár: standard vagy szalag – minden nyitott ablakban."""
+        view_prefs.set_toolbar_mode(mode)
+        for window in _windows:
+            window.apply_toolbar_style()
 
     def apply_toolbar_style(self):
         self.toolbar.setToolButtonStyle(toolbar_style())
         self.toolbar.setIconSize(QSize(22, 22))
+        # Mód: standard eszköztár + menüsor, vagy szalag (a menüsor helyett)
+        if hasattr(self, "ribbon_toolbar"):
+            ribbon = view_prefs.toolbar_mode() == "ribbon"
+            self.toolbar.setVisible(not ribbon)
+            self.menuBar().setVisible(not ribbon)
+            self.ribbon_toolbar.setVisible(ribbon)
+            (self.toolbar_ribbon_action if ribbon else self.toolbar_standard_action).setChecked(True)
         # A Nézet → Eszköztár menü pipája kövesse (a Beállításokból is változhat)
         key = app_settings().value("appearance/toolbar_style", "beside")
         if key in self.toolbar_style_actions:

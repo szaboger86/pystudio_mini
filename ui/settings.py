@@ -413,6 +413,16 @@ class SettingsDialog(QDialog):
     def _build_appearance_general(self, page: QWidget, layout: QVBoxLayout) -> None:
         layout.addWidget(self._create_section_title("Eszköztár"))
         for radio in self._radio_group(
+            page,
+            {"standard": "Standard eszköztár (menüsorral)", "ribbon": "Szalag (ribbon) – hófehér, Office-szerű"},
+            view_prefs.toolbar_mode(),
+            lambda key: self._set(view_prefs.TOOLBAR_MODE, key),
+        ):
+            layout.addWidget(radio)
+        style_label = QLabel("A standard eszköztár feliratai:")
+        style_label.setObjectName("settingsFieldLabel")
+        layout.addWidget(style_label)
+        for radio in self._radio_group(
             page, TOOLBAR_STYLES, toolbar_style_key(),
             lambda key: self._set("appearance/toolbar_style", key),
         ):

@@ -218,7 +218,8 @@ def _read(path: Path) -> str:
 def build_stylesheet(style: str, dark: bool, editor: str) -> str:
     """A teljes QSS: stílusfájl (+ sötétítés és kézi finomhangolás) + szerkesztő."""
     qss_path = STYLES_DIR / STYLES[style][1]
-    qss = _read(qss_path)
+    # A szalag (ribbon) saját, hófehér stílusa – mindegyik stílushoz; sötét módban ez is sötétedik
+    qss = _read(qss_path) + "\n\n" + _read(STYLES_DIR / "ribbon.qss")
     if dark:
         qss = to_dark_qss(qss) + "\n\n" + _read(qss_path.with_name(qss_path.stem + "_dark.qss"))
 

@@ -23,6 +23,22 @@ csomagkészítés és célzott AI-segédek.
 | Jobb oldal | Előnézet (Markdown, HTML) és Magyarázat / ✨ AI |
 | Állapotsor | git-ág, üzenetek, sor/oszlop, sorvég (LF/CRLF), nagyítás, Ruff, venv |
 
+## Eszköztár: standard vagy szalag
+
+**Nézet → Eszköztár**, vagy Beállítások → Megjelenés → Általános:
+
+- **Standard eszköztár** (alapértelmezett): menüsor + egysoros eszköztár, a választott
+  stílus (Breeze, Modern, Klasszikus) színeivel.
+- **Szalag (ribbon)**: MS Office-szerű, hófehér szalag a menüsor helyén. Bal felül a
+  **Fájl** gomb (a Fájl menü), mellette a fülek: *Kezdőlap* (a leggyakoribb műveletek),
+  *Kód*, *Nézet*, *Futtatás*, *Súgó* – minden menüpont megtalálható rajta. A gombok
+  csoportokban vannak, alattuk a csoport neve. **Dupla kattintás egy fülön**: a szalag
+  összecsukása / kinyitása. Vissza a standard módba: *Nézet* fül → *Eszköztár mód ▾*.
+
+Csak a szalag fehér – a program többi része marad a választott stílusban. Sötét
+színmódban a szalag is sötét (a világos ikonok fehér háttéren nem látszanának).
+A gyorsbillentyűk mindkét módban ugyanúgy működnek.
+
 ## Mappanézet: mi látszik és mi nem
 
 A mappanézet a **rejtett (ponttal kezdődő) fájlokat is mutatja** – pl. `.gitignore`,
