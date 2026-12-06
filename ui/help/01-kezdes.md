@@ -23,5 +23,24 @@ csomagkészítés és célzott AI-segédek.
 | Jobb oldal | Előnézet (Markdown, HTML) és Magyarázat / ✨ AI |
 | Állapotsor | git-ág, üzenetek, sor/oszlop, sorvég (LF/CRLF), nagyítás, Ruff, venv |
 
+## Mappanézet: mi látszik és mi nem
+
+A mappanézet a **rejtett (ponttal kezdődő) fájlokat is mutatja** – pl. `.gitignore`,
+`.env`, `.github/`, `.editorconfig` –, mert ezeket szerkeszteni szokás.
+
+Néhány **gépi mappát** viszont szándékosan elrejt, akkor is, ha a nevük nem ponttal kezdődik:
+
+| Mappa | Mi van benne |
+|---|---|
+| `.git` | a git saját adatbázisa (előzmények, ágak) – a Git nézet kezeli |
+| `.venv`, `venv` | a projekt Python-környezete, több ezer csomagfájl |
+| `__pycache__` | a Python lefordított (.pyc) fájljai |
+| `.ruff_cache`, `.mypy_cache` | az ellenőrzők gyorsítótára |
+| `node_modules` | JavaScript-csomagok |
+
+Ezeket a programok maguk írják, kézzel szinte soha nem kell beléjük nyúlni, és sok
+fájljukkal teleszemetelnék a fát – a VS Code is így tesz. A lemezen természetesen
+megvannak; ha mégis bele kell nézni, a fájlkezelőben (pl. Dolphin, Ctrl+H) láthatók.
+
 Lásd még: [Szerkesztés](help:szerkeszto), [Futtatás és terminál](help:futtatas),
 [Jelek és rövidítések](legend:).
