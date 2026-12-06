@@ -16,7 +16,9 @@ Az állapotsor jobb szélén: melyik Python fut. A projekt `.venv` mappáját ma
 felismeri; kattintásra választható másik értelmező, vagy új venv hozható létre –
 **egy lépésben a csomagokkal együtt** (a projekt `build_venv.sh`-jával, ha van, különben
 a `requirements.txt` alapján). A *requirements.txt telepítése (frissítés)* pont a már
-meglévő venv frissítésére való.
+meglévő venv frissítésére való. Ha elkészült, a program **magától aktiválja**: ez lesz a
+használt értelmező (akkor is, ha előtte kézzel másikat választottál), és a terminál is
+ezzel folytatódik. Ha a telepítés hibával áll le, nem vált.
 A terminál a venv-et aktiválva indul.
 
 **Telepítés gomb:** ha a projektnek még nincs venv-je, az állapotsoron a Python mellett

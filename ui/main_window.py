@@ -1812,9 +1812,20 @@ class MiniIDE(QMainWindow):
         done = root is not None and (root / ".venv" / "bin" / "pip").exists()
         if done or self._venv_watch_left <= 0:
             self._venv_watch.stop()
+            if done:
+                self._activate_new_venv(root / ".venv")
             self._refresh_interpreter_status()
             # A terminál már aktiválta; a későbbi újraindításokhoz is ez legyen a környezet
             self.terminal.set_start_env(self._terminal_env())
+
+    def _activate_new_venv(self, venv: Path):
+        """Az új venv legyen a használt értelmező akkor is, ha korábban kézzel másikat
+        (pl. a rendszer Pythonját) választottak. A terminált nem indítjuk újra: abban
+        még futhat a csomagtelepítés, és a végén ott is aktiválódik."""
+        if self.interpreter is not None and venv_dir_of(self.interpreter) != venv:
+            self.interpreter = None  # automatikus: a projekt .venv-je
+            self._save_interpreter_choice()
+        self._flash(f"Értelmező: {venv.name} (aktiválva)", 5000)
 
     def _update_setup_script_action(self):
         """A menüpont a projekt szkriptjének nevét mutatja; ha nincs ilyen, szürke."""
@@ -1856,7 +1867,10 @@ class MiniIDE(QMainWindow):
         # bash-sel indítjuk, így a futtathatósági jog (chmod +x) sem kell hozzá
         self.terminal.run_command(
             f"clear; cd {shlex.quote(str(script.parent))} && bash {shlex.quote(script.name)}; "
-            "printf '\\n\\033[90m[Kilépési kód: %s]\\033[0m\\n' \"$?\""
+            "code=$?; printf '\\n\\033[90m[Kilépési kód: %s]\\033[0m\\n' \"$code\"; "
+            # Siker esetén a terminál is a kész venv-vel folytatódik (mint a source activate)
+            "if [ \"$code\" -eq 0 ] && [ -f .venv/bin/activate ]; then "
+            "source .venv/bin/activate && echo '✔ .venv aktiválva'; fi"
         )
         self._venv_watch_left = 600
         self._venv_watch.start()
