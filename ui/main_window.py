@@ -35,7 +35,16 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_NAME
-from ui import ai, explain, fonts, git_ops, local_history, session, view_prefs
+from ui import (
+    ai,
+    explain,
+    fonts,
+    git_ops,
+    line_endings,
+    local_history,
+    session,
+    view_prefs,
+)
 from ui.about_dialog import AboutDialog
 from ui.branch_compare import BranchCompareDialog
 from ui.branch_delete_dialog import (
@@ -953,6 +962,14 @@ class MiniIDE(QMainWindow):
         self.cursor_label = QLabel()
         self.ruff_label = QLabel()
 
+        # Sorvég (LF / CRLF): megnyitáskor felismerve, mentéskor megőrizve; kattintva váltható
+        self.eol_menu = QMenu(self)
+        self.eol_menu.aboutToShow.connect(self._build_eol_menu)
+        self.eol_button = QToolButton()
+        self.eol_button.setAutoRaise(True)
+        self.eol_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.eol_button.setMenu(self.eol_menu)
+
         self.venv_menu = QMenu(self)
         self.venv_menu.aboutToShow.connect(self._build_interpreter_menu)
         self.venv_button = QToolButton()
@@ -992,6 +1009,7 @@ class MiniIDE(QMainWindow):
         fonts.zoom_signals.changed.connect(lambda _size: self._update_zoom_label())
 
         bar.addPermanentWidget(self.cursor_label)
+        bar.addPermanentWidget(self.eol_button)
         bar.addPermanentWidget(zoom_box)
         bar.addPermanentWidget(self.ruff_label)
         bar.addPermanentWidget(self.venv_button)
@@ -1164,12 +1182,13 @@ class MiniIDE(QMainWindow):
             return
 
         try:
-            content = path.read_text(encoding="utf-8")
+            content, eol = line_endings.read(path)
         except (OSError, UnicodeDecodeError) as exc:
             QMessageBox.warning(self, "Hiba", f"Nem sikerült megnyitni a fájlt:\n{exc}")
             return
 
         editor = CodeEditor(path)
+        editor.eol = eol
         editor.setPlainText(content)
         editor.is_dirty = False
         editor.document().modificationChanged.connect(
@@ -1236,8 +1255,36 @@ class MiniIDE(QMainWindow):
             line = cursor.blockNumber() + 1
             col = cursor.positionInBlock() + 1
             self.cursor_label.setText(f"Sor {line}, Oszlop {col}")
+            self.eol_button.setText(line_endings.NAMES[editor.eol])
+            self.eol_button.setToolTip(
+                f"Sorvég: {line_endings.DESCRIPTIONS[editor.eol]}\n"
+                "Mentéskor ezzel íródik vissza a fájl – kattintás: váltás"
+            )
+            self.eol_button.show()
         else:
             self.cursor_label.setText("")
+            self.eol_button.hide()
+
+    def _build_eol_menu(self):
+        self.eol_menu.clear()
+        editor = self.tabs.currentWidget()
+        if not isinstance(editor, CodeEditor):
+            return
+        for eol, text in line_endings.DESCRIPTIONS.items():
+            action = self.eol_menu.addAction(text)
+            action.setCheckable(True)
+            action.setChecked(editor.eol == eol)
+            action.triggered.connect(lambda _c=False, ed=editor, e=eol: self._set_eol(ed, e))
+
+    def _set_eol(self, editor: CodeEditor, eol: str):
+        """Sorvég váltása: a fül módosítottnak számít, mentéskor íródik át a fájl."""
+        if editor.eol == eol:
+            return
+        editor.eol = eol
+        editor.is_dirty = True
+        self._update_tab_title(editor)
+        self._update_cursor_label()
+        self._flash(f"Sorvég: {line_endings.NAMES[eol]} – mentéskor íródik át a fájl")
 
     def save_current_file(self) -> bool:
         editor = self.tabs.currentWidget()
@@ -1260,7 +1307,7 @@ class MiniIDE(QMainWindow):
                     previous = None
                 if previous is not None and previous != text:
                     local_history.record(editor.file_path, previous, "előző állapot a lemezen")
-            editor.file_path.write_text(text, encoding="utf-8")
+            line_endings.write(editor.file_path, text, editor.eol)
             local_history.record(editor.file_path, text, source)
             local_history.remove_backup(editor.file_path)
             editor.is_dirty = False
@@ -1361,7 +1408,7 @@ class MiniIDE(QMainWindow):
             return
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(editor.toPlainText(), encoding="utf-8")
+            line_endings.write(target, editor.toPlainText(), editor.eol)
         except OSError as exc:
             QMessageBox.critical(self, "Mentési hiba", str(exc))
             return
