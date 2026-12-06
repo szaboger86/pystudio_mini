@@ -66,6 +66,7 @@ from ui.icons import icon as own_icon
 from ui.interpreter import (
     find_project_root,
     find_project_venvs,
+    find_setup_script,
     interpreter_label,
     is_within,
     python_version,
@@ -115,6 +116,8 @@ _settings = app_settings
 # (VSCode, saját IDE, .venv/bin/python main.py) fejlesztői futtatás.
 IS_INSTALLED = Path(__file__).resolve().is_relative_to("/usr")
 WINDOW_TITLE = APP_NAME if IS_INSTALLED else f"{APP_NAME} : Fejlesztői"
+# F5 / Ctrl+F5 ezeket futtatja: .py a kiválasztott Pythonnal, .sh bash-sel
+RUNNABLE_SUFFIXES = (".py", ".sh")
 
 
 class MiniIDE(QMainWindow):
@@ -229,6 +232,12 @@ class MiniIDE(QMainWindow):
         self.run_terminal_action = QAction("Futtatás külső terminálablakban", self)
         self.run_terminal_action.setShortcut(QKeySequence("Ctrl+F5"))
         self.run_terminal_action.triggered.connect(self.run_in_terminal)
+
+        self.setup_script_action = QAction("Venv-építő szkript futtatása", self)
+        self.setup_script_action.setToolTip(
+            "A projekt build_venv.sh (vagy install-venv.sh) szkriptje a beépített terminálban"
+        )
+        self.setup_script_action.triggered.connect(self.run_setup_script)
 
         self.stop_action = QAction("Leállítás", self)
         self.stop_action.setShortcut(QKeySequence("Shift+F5"))
@@ -560,10 +569,13 @@ class MiniIDE(QMainWindow):
         invisible_menu.addAction(self.fix_invisibles_action)
 
         run_menu = menubar.addMenu("Futtatás")
+        run_menu.aboutToShow.connect(self._update_setup_script_action)
         run_menu.addAction(self.run_action)
         run_menu.addAction(self.stop_action)
         run_menu.addSeparator()
         run_menu.addAction(self.run_terminal_action)
+        run_menu.addSeparator()
+        run_menu.addAction(self.setup_script_action)
         run_menu.addSeparator()
         run_menu.addAction(self.package_action)
         run_menu.addAction(self.build_backup_action)
@@ -950,6 +962,14 @@ class MiniIDE(QMainWindow):
         self.venv_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.venv_button.setMenu(self.venv_menu)
 
+        # Csak akkor látszik, ha a projektnek még nincs venv-je: egy kattintással telepít
+        self.venv_install_button = QToolButton()
+        self.venv_install_button.setAutoRaise(True)
+        self.venv_install_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.venv_install_button.setIconSize(QSize(16, 16))
+        self.venv_install_button.setText("Telepítés")
+        self.venv_install_button.clicked.connect(self.install_project_venv)
+
         # Nagyítás: [−] [100%] [+] – a százalékra kattintva vissza az eredeti méretre
         zoom_box = QWidget()
         zoom_layout = QHBoxLayout(zoom_box)
@@ -975,6 +995,7 @@ class MiniIDE(QMainWindow):
         bar.addPermanentWidget(zoom_box)
         bar.addPermanentWidget(self.ruff_label)
         bar.addPermanentWidget(self.venv_button)
+        bar.addPermanentWidget(self.venv_install_button)
         self._refresh_interpreter_status()
         self._update_cursor_label()
         self._apply_icons()  # a git gomb ikonja (az eszköztár előbb épült fel)
@@ -1609,6 +1630,35 @@ class MiniIDE(QMainWindow):
             self.venv_button.setIcon(themed_icon("dialog-warning", dark, lambda: QIcon()))
             self.venv_button.setText(f"Nincs venv · Python {version}{mode}")
         self.venv_button.setToolTip(f"Használt értelmező:\n{python}\n\nKattints a módosításhoz")
+        self._refresh_venv_install_button()
+
+    def _refresh_venv_install_button(self):
+        """A „Telepítés” gomb: csak projektben, és csak ha még nincs venv-je."""
+        root = self.project_root
+        show = root is not None and not find_project_venvs(root)
+        self.venv_install_button.setVisible(show)
+        if not show:
+            return
+        script = find_setup_script(root)
+        building = self._venv_watch.isActive()
+        self.venv_install_button.setEnabled(not building)
+        if building:
+            text = "Telepítés folyamatban…"
+        elif script is not None:
+            text = f"Telepítés ({script.name})"
+        else:
+            text = "Telepítés"
+        self.venv_install_button.setText(text)
+        self.venv_install_button.setIcon(
+            themed_icon("system-software-install", is_dark(), lambda: QIcon())
+        )
+        if script is not None:
+            how = f"A projekt {script.name} szkriptjét futtatja a beépített terminálban."
+        elif (root / "requirements.txt").exists():
+            how = "Létrehozza a .venv mappát, és telepíti a requirements.txt csomagjait."
+        else:
+            how = "Létrehozza a .venv mappát (requirements.txt nincs a projektben)."
+        self.venv_install_button.setToolTip(f"A projektnek még nincs virtuális környezete.\n{how}")
 
     def _menu_header(self, menu: QMenu, text: str):
         """Csoportcím a menüben: elválasztó + félkövér, színes felirat térközzel.
@@ -1677,17 +1727,32 @@ class MiniIDE(QMainWindow):
         pick_python.triggered.connect(self._pick_interpreter_file)
 
         menu.addSeparator()
-        create = menu.addAction("Virtuális környezet létrehozása a projektben (.venv)")
-        create.setEnabled(
-            self.project_root is not None and not (self.project_root / ".venv").exists()
-        )
+        # Egy lépésben: létrehozás ÉS a csomagok telepítése (nem kell utána külön kattintani)
+        root = self.project_root
+        script = find_setup_script(root)
+        if script is not None:
+            text = f"Virtuális környezet létrehozása és telepítése ({script.name})"
+            tip = f"A projekt {script.name} szkriptje: .venv + csomagok, egy menetben"
+        elif root is not None and (root / "requirements.txt").exists():
+            text = "Virtuális környezet létrehozása + requirements.txt telepítése"
+            tip = "python -m venv .venv, majd pip install -r requirements.txt – egy menetben"
+        else:
+            text = "Virtuális környezet létrehozása a projektben (.venv)"
+            tip = "python -m venv .venv (a projektben nincs requirements.txt)"
+        create = menu.addAction(text)
+        create.setToolTip(tip)
+        create.setEnabled(root is not None and not (root / ".venv").exists())
         create.triggered.connect(self.create_venv)
 
         if self.project_root and (self.project_root / "requirements.txt").exists():
-            install = menu.addAction("requirements.txt telepítése")
+            install = menu.addAction("requirements.txt telepítése (frissítés)")
             install.setEnabled(venv_dir_of(current) is not None)
             install.setToolTip(f"pip install -r requirements.txt  ({current})")
             install.triggered.connect(self.install_requirements)
+
+        self._update_setup_script_action()
+        if self.setup_script_action.isEnabled():
+            menu.addAction(self.setup_script_action)
 
         menu.addAction(self.open_terminal_action)
 
@@ -1736,17 +1801,9 @@ class MiniIDE(QMainWindow):
         self._flash(f"Értelmező: {python} (Python {version})", 5000)
 
     def create_venv(self):
-        """A venv a terminálban készül (látszik a folyamat), utána aktiváljuk is."""
-        if self.project_root is None:
-            return
-        python = shlex.quote(str(system_python()))
-        self.show_terminal_panel()
-        self.terminal.run_command(
-            f"cd {shlex.quote(str(self.project_root))} && {python} -m venv .venv "
-            "&& source .venv/bin/activate && echo '✔ .venv kész és aktiválva'"
-        )
-        self._venv_watch_left = 180
-        self._venv_watch.start()
+        """Venv-menü: létrehozás és telepítés egy lépésben (ugyanaz, mint az
+        állapotsor „Telepítés” gombja)."""
+        self.install_project_venv()
 
     def _check_new_venv(self):
         """Akkor kész a venv, ha a pip is települt (az ensurepip a legutolsó lépés)."""
@@ -1755,9 +1812,68 @@ class MiniIDE(QMainWindow):
         done = root is not None and (root / ".venv" / "bin" / "pip").exists()
         if done or self._venv_watch_left <= 0:
             self._venv_watch.stop()
+            if done:
+                self._activate_new_venv(root / ".venv")
             self._refresh_interpreter_status()
             # A terminál már aktiválta; a későbbi újraindításokhoz is ez legyen a környezet
             self.terminal.set_start_env(self._terminal_env())
+
+    def _activate_new_venv(self, venv: Path):
+        """Az új venv legyen a használt értelmező akkor is, ha korábban kézzel másikat
+        (pl. a rendszer Pythonját) választottak. A terminált nem indítjuk újra: abban
+        még futhat a csomagtelepítés, és a végén ott is aktiválódik."""
+        if self.interpreter is not None and venv_dir_of(self.interpreter) != venv:
+            self.interpreter = None  # automatikus: a projekt .venv-je
+            self._save_interpreter_choice()
+        self._flash(f"Értelmező: {venv.name} (aktiválva)", 5000)
+
+    def _update_setup_script_action(self):
+        """A menüpont a projekt szkriptjének nevét mutatja; ha nincs ilyen, szürke."""
+        script = find_setup_script(self.project_root)
+        name = script.name if script else "build_venv.sh"
+        self.setup_script_action.setText(f"{name} futtatása (venv építése)")
+        self.setup_script_action.setEnabled(script is not None)
+
+    def install_project_venv(self):
+        """Az állapotsor „Telepítés” gombja: build_venv.sh, ha van; különben .venv +
+        requirements.txt, egy menetben a beépített terminálban."""
+        root = self.project_root
+        if root is None:
+            return
+        if find_setup_script(root) is not None:
+            self.run_setup_script()
+        else:
+            python = shlex.quote(str(system_python()))
+            command = (
+                f"clear; cd {shlex.quote(str(root))} && {python} -m venv .venv "
+                "&& source .venv/bin/activate"
+            )
+            if (root / "requirements.txt").exists():
+                command += " && python -m pip install -r requirements.txt"
+            command += " && echo '✔ .venv kész és aktiválva'"
+            self.show_terminal_panel()
+            self.terminal.run_command(command)
+            self._venv_watch_left = 600
+            self._venv_watch.start()
+        self._refresh_venv_install_button()
+
+    def run_setup_script(self):
+        """A projekt build_venv.sh-ja a beépített terminálban; utána frissül az értelmező."""
+        script = find_setup_script(self.project_root)
+        if script is None:
+            self._flash("A projektben nincs build_venv.sh vagy install-venv.sh", 5000)
+            return
+        self.show_terminal_panel()
+        # bash-sel indítjuk, így a futtathatósági jog (chmod +x) sem kell hozzá
+        self.terminal.run_command(
+            f"clear; cd {shlex.quote(str(script.parent))} && bash {shlex.quote(script.name)}; "
+            "code=$?; printf '\\n\\033[90m[Kilépési kód: %s]\\033[0m\\n' \"$code\"; "
+            # Siker esetén a terminál is a kész venv-vel folytatódik (mint a source activate)
+            "if [ \"$code\" -eq 0 ] && [ -f .venv/bin/activate ]; then "
+            "source .venv/bin/activate && echo '✔ .venv aktiválva'; fi"
+        )
+        self._venv_watch_left = 600
+        self._venv_watch.start()
 
     def install_requirements(self):
         if self.project_root is None:
@@ -2294,19 +2410,26 @@ class MiniIDE(QMainWindow):
     def launch_build_backup(self):
         """A Build and Backup külön program – csak elindítjuk (telepítve vagy forrásból)."""
         exe = shutil.which("build-gui")
-        source = Path.home() / "Projects-helyi" / "Build-GUI" / "main.py"
+        # Forrásból: a PyStudio melletti Build-GUI mappa (akármi a szülőmappa neve),
+        # vagy a ~/Projects/Build-GUI
+        candidates = [
+            Path(__file__).resolve().parents[2] / "Build-GUI" / "main.py",
+            Path.home() / "Projects" / "Build-GUI" / "main.py",
+        ]
+        source = next((c for c in candidates if c.is_file()), None)
         if exe:
             ok = QProcess.startDetached(exe, [])
-        elif source.is_file():
+        elif source is not None:
             ok = QProcess.startDetached("python3", [str(source)], str(source.parent))
         else:
             ok = False
         ok = ok[0] if isinstance(ok, tuple) else ok
         if not ok:
+            places = ", ".join(str(c) for c in dict.fromkeys(candidates))
             QMessageBox.warning(
                 self, "Build and Backup",
                 "Nem találom a Build and Backup programot (build-gui).\n"
-                f"Keresett helyek: build-gui parancs, {source}",
+                f"Keresett helyek: build-gui parancs, {places}",
             )
 
     def _after_branch_change(self, message: str):
@@ -2346,14 +2469,20 @@ class MiniIDE(QMainWindow):
         message = None
         if not isinstance(editor, CodeEditor):
             message = "Nincs megnyitott fájl a futtatáshoz"
-        elif editor.file_path.suffix != ".py":
-            message = "Csak .py fájl futtatható"
+        elif editor.file_path.suffix not in RUNNABLE_SUFFIXES:
+            message = "Csak .py és .sh fájl futtatható"
         elif editor.is_dirty and not self.save_current_file():
             message = "A mentés nem sikerült, a futtatás elmarad"
         if message:
             self._flash(message, 5000)
             return None
         return editor
+
+    def _runner_for(self, editor: CodeEditor) -> str:
+        """Mivel fut a fájl: .sh → bash, .py → a kiválasztott Python."""
+        if editor.file_path.suffix == ".sh":
+            return "bash"
+        return str(self.current_python())
 
     def _work_dir_for(self, editor: CodeEditor) -> Path:
         if self.project_root and is_within(editor.file_path, self.project_root):
@@ -2408,7 +2537,7 @@ class MiniIDE(QMainWindow):
             return
         self.show_terminal_panel()
         work_dir = self._work_dir_for(editor)
-        python = str(self.current_python())
+        python = self._runner_for(editor)
         # Fejléc (mi fut, hol) és a végén a kilépési kód – egy grafikus program (pl. PySide)
         # semmit nem ír a terminálba, így legalább látszik, hogy fut, és mikor fejeződött be
         header = f"▶ {Path(python).name} {editor.file_path.name}   ({work_dir})"
@@ -2429,7 +2558,7 @@ class MiniIDE(QMainWindow):
             'echo "▶ $1 $2"; echo; "$1" "$2"; code=$?; echo; '
             'read -r -p "[Kilépési kód: $code] Enter a bezáráshoz…" _'
         )
-        command = ["bash", "-c", script, "bash", str(self.current_python()), str(editor.file_path)]
+        command = ["bash", "-c", script, "bash", self._runner_for(editor), str(editor.file_path)]
         if not launch_in_terminal(command, self._work_dir_for(editor), external_terminal()):
             self._flash("Nem sikerült külső terminált indítani", 5000)
 
