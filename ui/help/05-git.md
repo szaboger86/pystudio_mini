@@ -8,6 +8,19 @@ Bal alul az ág neve, mellette: `●` módosított, `+` új fájlok, `✔` tiszt
 A bal szélső ikonsorban a **Git ikonon pötty** jelzi, ha nem commitolt változás van:
 **kék** = módosított vagy új fájl, **piros** = ütközés. Rámutatva kiírja, hány fájlról van szó.
 
+## Jelzés a sorszámoknál
+
+A szerkesztőben a sorszámok mellett színes jel mutatja, mi változott **az utolsó commit
+óta** (a még nem mentett szöveggel együtt, gépelés közben frissül):
+
+- **zöld csík** – új sor,
+- **kék csík** – módosított sor,
+- **piros háromszög** – a két sor között sorok törlődtek.
+
+Rámutatva a tipp megmutatja, mi volt ott az utolsó commitban. A minimapon is látszik.
+Commit vagy ágváltás után magától frissül. Még soha nem commitolt (új) fájlnál és git
+repón kívül nincs jelzés. Ki-be: **Nézet → Git-jelzés a sorszámoknál**.
+
 ## Ágmenü
 
 Két oszlop: **bal oldalt a helyi ágak** – ezek között lehet váltani (mindig helyi ágon
