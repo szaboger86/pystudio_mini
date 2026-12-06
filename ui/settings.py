@@ -43,9 +43,11 @@ from ui.theme import (
     COLOR_SCHEMES,
     EDITOR_THEMES,
     STYLES,
+    TERMINAL_THEMES,
     color_scheme,
     editor_theme,
     style_mode,
+    terminal_theme,
 )
 
 RUN_MODES = {
@@ -452,6 +454,19 @@ class SettingsDialog(QDialog):
         for radio in self._radio_group(
             page, EDITOR_THEMES, editor_theme(),
             lambda key: self._set("appearance/editor", key),
+        ):
+            layout.addWidget(radio)
+
+        layout.addWidget(self._create_section_title("Konzol színei"))
+        layout.addWidget(
+            self._create_description_label(
+                "A beépített konzol (alsó panel → Terminál) színe. Gyorsan váltható a konzolban "
+                "jobbklikkel is."
+            )
+        )
+        for radio in self._radio_group(
+            page, TERMINAL_THEMES, terminal_theme(),
+            lambda key: self._set("appearance/terminal", key),
         ):
             layout.addWidget(radio)
 

@@ -94,31 +94,58 @@ EDITOR: dict[str, dict[str, str]] = {
     },
 }
 
-# --- Terminál (a Konsole "Breeze" sémája) -------------------------------------
-TERMINAL: dict[str, str] = {
-    "terminal-background": "#232627",
-    "terminal-foreground": "#FCFCFC",
-    "terminal-selection": "#2D5C76",
-    "ansi-black": "#232627",
-    "ansi-red": "#ED1515",
-    "ansi-green": "#11D116",
-    "ansi-yellow": "#F67400",
-    "ansi-blue": "#1D99F3",
-    "ansi-magenta": "#9B59B6",
-    "ansi-cyan": "#1ABC9C",
-    "ansi-white": "#FCFCFC",
-    "ansi-brightblack": "#7F8C8D",
-    "ansi-brightred": "#C0392B",
-    "ansi-brightgreen": "#1CDC9A",
-    "ansi-brightyellow": "#FDBC4B",
-    "ansi-brightblue": "#3DAEE9",
-    "ansi-brightmagenta": "#8E44AD",
-    "ansi-brightcyan": "#16A085",
-    "ansi-brightwhite": "#FFFFFF",
+# --- Terminál (beépített konzol) ---------------------------------------------
+# "dark": a Konsole "Breeze" sémája; "light": fehér háttér – a fehér / sárga ANSI-színek
+# itt sötétebbek, hogy fehéren is olvashatók maradjanak (a VSCode világos terminálja alapján).
+TERMINAL_THEMES = {"dark": "Breeze sötét (Konsole)", "light": "Fehér"}
+DEFAULT_TERMINAL = "dark"
+TERMINAL: dict[str, dict[str, str]] = {
+    "dark": {
+        "terminal-background": "#232627",
+        "terminal-foreground": "#FCFCFC",
+        "terminal-selection": "#2D5C76",
+        "ansi-black": "#232627",
+        "ansi-red": "#ED1515",
+        "ansi-green": "#11D116",
+        "ansi-yellow": "#F67400",
+        "ansi-blue": "#1D99F3",
+        "ansi-magenta": "#9B59B6",
+        "ansi-cyan": "#1ABC9C",
+        "ansi-white": "#FCFCFC",
+        "ansi-brightblack": "#7F8C8D",
+        "ansi-brightred": "#C0392B",
+        "ansi-brightgreen": "#1CDC9A",
+        "ansi-brightyellow": "#FDBC4B",
+        "ansi-brightblue": "#3DAEE9",
+        "ansi-brightmagenta": "#8E44AD",
+        "ansi-brightcyan": "#16A085",
+        "ansi-brightwhite": "#FFFFFF",
+    },
+    "light": {
+        "terminal-background": "#FFFFFF",
+        "terminal-foreground": "#232629",
+        "terminal-selection": "#ADD6FF",
+        "ansi-black": "#000000",
+        "ansi-red": "#CD3131",
+        "ansi-green": "#00A000",
+        "ansi-yellow": "#949800",
+        "ansi-blue": "#0451A5",
+        "ansi-magenta": "#BC05BC",
+        "ansi-cyan": "#0598BC",
+        "ansi-white": "#555555",
+        "ansi-brightblack": "#666666",
+        "ansi-brightred": "#CD3131",
+        "ansi-brightgreen": "#14A014",
+        "ansi-brightyellow": "#B5BA00",
+        "ansi-brightblue": "#0451A5",
+        "ansi-brightmagenta": "#BC05BC",
+        "ansi-brightcyan": "#0598BC",
+        "ansi-brightwhite": "#A5A5A5",
+    },
 }
 
 # Az aktuális, összefésült paletta (apply_theme tölti fel; a kód innen olvas)
-PALETTE: dict[str, str] = {**CHROME["light"], **EDITOR[DEFAULT_EDITOR], **TERMINAL}
+PALETTE: dict[str, str] = {**CHROME["light"], **EDITOR[DEFAULT_EDITOR], **TERMINAL[DEFAULT_TERMINAL]}
 _state = {"dark": False, "qss": ""}
 
 
@@ -164,6 +191,21 @@ def color_scheme() -> str:
 def editor_theme() -> str:
     value = str(_settings().value("appearance/editor", DEFAULT_EDITOR))
     return value if value in EDITOR else DEFAULT_EDITOR
+
+
+def terminal_theme() -> str:
+    value = str(_settings().value("appearance/terminal", DEFAULT_TERMINAL))
+    return value if value in TERMINAL else DEFAULT_TERMINAL
+
+
+def set_terminal_theme(key: str) -> None:
+    """A konzol színe azonnal (a konzol jobbklikkes menüjéből is): csak a terminál
+    színei cserélődnek, a felület többi része érintetlen."""
+    if key not in TERMINAL:
+        return
+    _settings().setValue("appearance/terminal", key)
+    PALETTE.update(TERMINAL[key])
+    theme_signals.changed.emit()
 
 
 def _read(path: Path) -> str:
@@ -214,7 +256,7 @@ def apply_theme(app: QApplication):
     PALETTE.clear()
     PALETTE.update(CHROME[scheme])
     PALETTE.update(EDITOR[editor])
-    PALETTE.update(TERMINAL)
+    PALETTE.update(TERMINAL[terminal_theme()])
 
     ensure_icon_theme(dark)
     app.setStyle("Fusion")
