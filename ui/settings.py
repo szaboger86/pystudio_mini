@@ -43,9 +43,11 @@ from ui.theme import (
     COLOR_SCHEMES,
     EDITOR_THEMES,
     STYLES,
+    TERMINAL_THEMES,
     color_scheme,
     editor_theme,
     style_mode,
+    terminal_theme,
 )
 
 RUN_MODES = {
@@ -411,6 +413,16 @@ class SettingsDialog(QDialog):
     def _build_appearance_general(self, page: QWidget, layout: QVBoxLayout) -> None:
         layout.addWidget(self._create_section_title("Eszköztár"))
         for radio in self._radio_group(
+            page,
+            {"standard": "Standard eszköztár (menüsorral)", "ribbon": "Szalag (ribbon) – hófehér, Office-szerű"},
+            view_prefs.toolbar_mode(),
+            lambda key: self._set(view_prefs.TOOLBAR_MODE, key),
+        ):
+            layout.addWidget(radio)
+        style_label = QLabel("A standard eszköztár feliratai:")
+        style_label.setObjectName("settingsFieldLabel")
+        layout.addWidget(style_label)
+        for radio in self._radio_group(
             page, TOOLBAR_STYLES, toolbar_style_key(),
             lambda key: self._set("appearance/toolbar_style", key),
         ):
@@ -452,6 +464,19 @@ class SettingsDialog(QDialog):
         for radio in self._radio_group(
             page, EDITOR_THEMES, editor_theme(),
             lambda key: self._set("appearance/editor", key),
+        ):
+            layout.addWidget(radio)
+
+        layout.addWidget(self._create_section_title("Konzol színei"))
+        layout.addWidget(
+            self._create_description_label(
+                "A beépített konzol (alsó panel → Terminál) színe. Gyorsan váltható a konzolban "
+                "jobbklikkel is."
+            )
+        )
+        for radio in self._radio_group(
+            page, TERMINAL_THEMES, terminal_theme(),
+            lambda key: self._set("appearance/terminal", key),
         ):
             layout.addWidget(radio)
 
