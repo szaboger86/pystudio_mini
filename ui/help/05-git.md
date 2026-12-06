@@ -5,6 +5,9 @@
 Bal alul az ág neve, mellette: `●` módosított, `+` új fájlok, `✔` tiszta, `⚠` ütközés,
 `↑ ↓` előrébb / lemaradva a GitHubhoz képest. Kattintásra az **ágmenü** nyílik.
 
+A bal szélső ikonsorban a **Git ikonon pötty** jelzi, ha nem commitolt változás van:
+**kék** = módosított vagy új fájl, **piros** = ütközés. Rámutatva kiírja, hány fájlról van szó.
+
 ## Ágmenü
 
 Két oszlop: **bal oldalt a helyi ágak** – ezek között lehet váltani (mindig helyi ágon
