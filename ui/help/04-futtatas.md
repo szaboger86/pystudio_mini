@@ -13,7 +13,10 @@
 ## Virtuális környezet (venv)
 
 Az állapotsor jobb szélén: melyik Python fut. A projekt `.venv` mappáját magától
-felismeri; kattintásra választható másik értelmező, vagy új venv hozható létre.
+felismeri; kattintásra választható másik értelmező, vagy új venv hozható létre –
+**egy lépésben a csomagokkal együtt** (a projekt `build_venv.sh`-jával, ha van, különben
+a `requirements.txt` alapján). A *requirements.txt telepítése (frissítés)* pont a már
+meglévő venv frissítésére való.
 A terminál a venv-et aktiválva indul.
 
 **Telepítés gomb:** ha a projektnek még nincs venv-je, az állapotsoron a Python mellett

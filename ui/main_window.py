@@ -1727,14 +1727,25 @@ class MiniIDE(QMainWindow):
         pick_python.triggered.connect(self._pick_interpreter_file)
 
         menu.addSeparator()
-        create = menu.addAction("Virtuális környezet létrehozása a projektben (.venv)")
-        create.setEnabled(
-            self.project_root is not None and not (self.project_root / ".venv").exists()
-        )
+        # Egy lépésben: létrehozás ÉS a csomagok telepítése (nem kell utána külön kattintani)
+        root = self.project_root
+        script = find_setup_script(root)
+        if script is not None:
+            text = f"Virtuális környezet létrehozása és telepítése ({script.name})"
+            tip = f"A projekt {script.name} szkriptje: .venv + csomagok, egy menetben"
+        elif root is not None and (root / "requirements.txt").exists():
+            text = "Virtuális környezet létrehozása + requirements.txt telepítése"
+            tip = "python -m venv .venv, majd pip install -r requirements.txt – egy menetben"
+        else:
+            text = "Virtuális környezet létrehozása a projektben (.venv)"
+            tip = "python -m venv .venv (a projektben nincs requirements.txt)"
+        create = menu.addAction(text)
+        create.setToolTip(tip)
+        create.setEnabled(root is not None and not (root / ".venv").exists())
         create.triggered.connect(self.create_venv)
 
         if self.project_root and (self.project_root / "requirements.txt").exists():
-            install = menu.addAction("requirements.txt telepítése")
+            install = menu.addAction("requirements.txt telepítése (frissítés)")
             install.setEnabled(venv_dir_of(current) is not None)
             install.setToolTip(f"pip install -r requirements.txt  ({current})")
             install.triggered.connect(self.install_requirements)
@@ -1790,17 +1801,9 @@ class MiniIDE(QMainWindow):
         self._flash(f"Értelmező: {python} (Python {version})", 5000)
 
     def create_venv(self):
-        """A venv a terminálban készül (látszik a folyamat), utána aktiváljuk is."""
-        if self.project_root is None:
-            return
-        python = shlex.quote(str(system_python()))
-        self.show_terminal_panel()
-        self.terminal.run_command(
-            f"cd {shlex.quote(str(self.project_root))} && {python} -m venv .venv "
-            "&& source .venv/bin/activate && echo '✔ .venv kész és aktiválva'"
-        )
-        self._venv_watch_left = 180
-        self._venv_watch.start()
+        """Venv-menü: létrehozás és telepítés egy lépésben (ugyanaz, mint az
+        állapotsor „Telepítés” gombja)."""
+        self.install_project_venv()
 
     def _check_new_venv(self):
         """Akkor kész a venv, ha a pip is települt (az ensurepip a legutolsó lépés)."""
