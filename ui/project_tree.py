@@ -51,7 +51,9 @@ class ProjectTreeWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.fs_model = QFileSystemModel()
-        self.fs_model.setFilter(QDir.Filter.AllEntries | QDir.Filter.NoDotAndDotDot)
+        # A rejtett (ponttal kezdődő) fájlok is látszanak: .gitignore, .env, .github/…
+        # (a zajos mappákat – .git, .venv, gyorsítótárak – a ProjectFilterProxy.IGNORED rejti)
+        self.fs_model.setFilter(QDir.Filter.AllEntries | QDir.Filter.NoDotAndDotDot | QDir.Filter.Hidden)
 
         self.proxy_model = ProjectFilterProxy()
         self.proxy_model.setSourceModel(self.fs_model)
