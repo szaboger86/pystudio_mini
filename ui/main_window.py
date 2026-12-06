@@ -3,6 +3,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import ClassVar
 
@@ -135,6 +136,7 @@ class MiniIDE(QMainWindow):
         self._venv_watch.setInterval(1000)
         self._venv_watch.timeout.connect(self._check_new_venv)
         self._venv_watch_left = 0
+        self._venv_done_file: Path | None = None  # a terminálparancs végén ide íródik a kilépési kód
 
         self.git = GitWatcher(self)
         self.git.info_changed.connect(self._on_git_info)
@@ -1754,6 +1756,13 @@ class MiniIDE(QMainWindow):
         if self.setup_script_action.isEnabled():
             menu.addAction(self.setup_script_action)
 
+        check = menu.addAction("Aktiválás ellenőrzése a terminálban")
+        check.setToolTip(
+            "which python + echo $VIRTUAL_ENV a beépített terminálban:\n"
+            "aktivált venv-nél a projekt .venv mappájára mutatnak"
+        )
+        check.triggered.connect(self.check_venv_activation)
+
         menu.addAction(self.open_terminal_action)
 
     def _pick_venv_folder(self):
@@ -1805,15 +1814,34 @@ class MiniIDE(QMainWindow):
         állapotsor „Telepítés” gombja)."""
         self.install_project_venv()
 
+    def _new_venv_marker(self) -> str:
+        """Jelzőfájl a terminálban futó venv-építéshez: a parancs a végén ide írja a
+        kilépési kódját, így tudjuk, mikor van tényleg kész (a .venv/bin/pip már a
+        csomagtelepítés előtt, vagy egy régi venv-nél már az elején is létezik)."""
+        self._venv_done_file = Path(tempfile.gettempdir()) / f"pystudio-venv-{os.getpid()}.done"
+        self._venv_done_file.unlink(missing_ok=True)
+        return shlex.quote(str(self._venv_done_file))
+
     def _check_new_venv(self):
-        """Akkor kész a venv, ha a pip is települt (az ensurepip a legutolsó lépés)."""
+        """Akkor kész a venv, amikor a terminálban futó építő parancs véget ért."""
         self._venv_watch_left -= 1
         root = self.project_root
-        done = root is not None and (root / ".venv" / "bin" / "pip").exists()
-        if done or self._venv_watch_left <= 0:
+        marker = self._venv_done_file
+        finished = marker is not None and marker.exists()
+        if finished or self._venv_watch_left <= 0:
             self._venv_watch.stop()
-            if done:
+            ok = False
+            if finished:
+                try:
+                    ok = marker.read_text().strip() == "0"
+                except OSError:
+                    pass
+                marker.unlink(missing_ok=True)
+            python = venv_python(root / ".venv") if root is not None else None
+            if ok and python is not None:
                 self._activate_new_venv(root / ".venv")
+            elif finished:
+                self._flash("A venv építése nem sikerült – részletek a terminálban", 6000)
             self._refresh_interpreter_status()
             # A terminál már aktiválta; a későbbi újraindításokhoz is ez legyen a környezet
             self.terminal.set_start_env(self._terminal_env())
@@ -1844,13 +1872,15 @@ class MiniIDE(QMainWindow):
             self.run_setup_script()
         else:
             python = shlex.quote(str(system_python()))
-            command = (
-                f"clear; cd {shlex.quote(str(root))} && {python} -m venv .venv "
-                "&& source .venv/bin/activate"
-            )
+            marker = self._new_venv_marker()
+            steps = f"{python} -m venv .venv && source .venv/bin/activate"
             if (root / "requirements.txt").exists():
-                command += " && python -m pip install -r requirements.txt"
-            command += " && echo '✔ .venv kész és aktiválva'"
+                steps += " && python -m pip install -r requirements.txt"
+            command = (
+                f"clear; cd {shlex.quote(str(root))} && {{ {steps} "
+                "&& echo '✔ .venv kész és aktiválva'; }; "
+                f"echo $? > {marker}"
+            )
             self.show_terminal_panel()
             self.terminal.run_command(command)
             self._venv_watch_left = 600
@@ -1863,6 +1893,7 @@ class MiniIDE(QMainWindow):
         if script is None:
             self._flash("A projektben nincs build_venv.sh vagy install-venv.sh", 5000)
             return
+        marker = self._new_venv_marker()
         self.show_terminal_panel()
         # bash-sel indítjuk, így a futtathatósági jog (chmod +x) sem kell hozzá
         self.terminal.run_command(
@@ -1870,10 +1901,19 @@ class MiniIDE(QMainWindow):
             "code=$?; printf '\\n\\033[90m[Kilépési kód: %s]\\033[0m\\n' \"$code\"; "
             # Siker esetén a terminál is a kész venv-vel folytatódik (mint a source activate)
             "if [ \"$code\" -eq 0 ] && [ -f .venv/bin/activate ]; then "
-            "source .venv/bin/activate && echo '✔ .venv aktiválva'; fi"
+            "source .venv/bin/activate && echo '✔ .venv aktiválva'; fi; "
+            f"echo \"$code\" > {marker}"
         )
         self._venv_watch_left = 600
         self._venv_watch.start()
+
+    def check_venv_activation(self):
+        """A beépített terminálban kiírja, melyik Python és venv él (which python, $VIRTUAL_ENV)."""
+        self.show_terminal_panel()
+        self.terminal.run_command(
+            "clear; echo \"which python:  $(which python 2>/dev/null || echo '(nincs)')\"; "
+            "echo \"VIRTUAL_ENV:   ${VIRTUAL_ENV:-(nincs aktiválva)}\""
+        )
 
     def install_requirements(self):
         if self.project_root is None:
