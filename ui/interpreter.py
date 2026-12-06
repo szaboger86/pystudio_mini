@@ -42,6 +42,21 @@ def venv_dir_of(python: Path) -> Path | None:
     return venv if (venv / "pyvenv.cfg").exists() else None
 
 
+# A projekt saját venv-építő szkriptjei (pl. build_venv.sh), ebben a sorrendben keresve
+SETUP_SCRIPTS = ("build_venv.sh", "install-venv.sh")
+
+
+def find_setup_script(root: Path | None) -> Path | None:
+    """A projektgyökérben lévő venv-építő szkript, ha van."""
+    if root is None:
+        return None
+    for name in SETUP_SCRIPTS:
+        script = root / name
+        if script.is_file():
+            return script
+    return None
+
+
 def find_project_venvs(root: Path) -> list[Path]:
     found = []
     for name in VENV_NAMES:
