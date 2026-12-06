@@ -19,13 +19,14 @@ from PySide6.QtGui import (
     QFontMetrics,
     QKeySequence,
     QPainter,
+    QPolygon,
     QTextCharFormat,
     QTextCursor,
     QTextFormat,
 )
 from PySide6.QtWidgets import QPlainTextEdit, QTextEdit, QToolTip, QWidget
 
-from ui import explain, fonts, hover, line_endings, view_prefs
+from ui import explain, fonts, git_gutter, hover, line_endings, view_prefs
 from ui.checks import python_check
 from ui.completion import CompletionPopup
 from ui.find_bar import FindBar
@@ -102,6 +103,18 @@ class LineNumberArea(QWidget):
     def paintEvent(self, event):
         self.editor.line_number_area_paint_event(event)
 
+    def event(self, event):
+        # Rámutatás a git-jelzésre: mi volt ott az utolsó commitban (ui/git_gutter.py)
+        if event.type() == QEvent.Type.ToolTip:
+            text = self.editor.git_gutter_tooltip(event.pos())
+            if text:
+                QToolTip.showText(event.globalPos(), text, self)
+            else:
+                QToolTip.hideText()
+                event.ignore()
+            return True
+        return super().event(event)
+
 
 SOURCE_LABELS = {"python": "Python", "ruff": "Ruff"}
 
@@ -152,6 +165,15 @@ class CodeEditor(QPlainTextEdit):
         # A háttér- és betűszín a style.qss-ből jön (CodeEditor szelektor)
 
         self.line_number_area = LineNumberArea(self)
+        # Git-jelzés a sorszámoknál: HEAD-változat (commit / ágváltás után újra) + gépelési szünetben diff
+        self.git_marks = git_gutter.GutterMarks()
+        self._git_base: str | None = None
+        self._git_base_key: object = object()
+        self._git_timer = QTimer(self)
+        self._git_timer.setSingleShot(True)
+        self._git_timer.setInterval(300)
+        self._git_timer.timeout.connect(self.update_git_marks)
+        self.textChanged.connect(self._git_timer.start)
         self.blockCountChanged.connect(self.update_line_number_area_width)
         self.updateRequest.connect(self.update_line_number_area)
 
@@ -623,7 +645,7 @@ class CodeEditor(QPlainTextEdit):
 
     def line_number_area_width(self) -> int:
         digits = len(str(max(1, self.blockCount())))
-        return 14 + self.fontMetrics().horizontalAdvance("9") * digits
+        return 18 + self.fontMetrics().horizontalAdvance("9") * digits  # +4: a git-jelzés csíkja
 
     def update_line_number_area_width(self, _):
         right = self.minimap.width() if getattr(self, "minimap", None) and self.minimap.isVisibleTo(self) else 0
@@ -661,6 +683,30 @@ class CodeEditor(QPlainTextEdit):
             QRect(cr.left(), cr.top(), self.line_number_area_width(), cr.height())
         )
 
+    def refresh_git_base(self, key: object = None) -> None:
+        """Az utolsó commit változatának újraolvasása; key (pl. a HEAD commit) változatlansága
+        esetén nem kérdezi újra a gitet. None kulcs: mindig újraolvas."""
+        if key is not None and key == self._git_base_key:
+            return
+        self._git_base_key = key if key is not None else object()
+        self._git_base = git_gutter.head_text(self.file_path)
+        self.update_git_marks()
+
+    def update_git_marks(self) -> None:
+        if view_prefs.enabled(view_prefs.GIT_GUTTER):
+            self.git_marks = git_gutter.compute(self._git_base, self.toPlainText())
+        else:
+            self.git_marks = git_gutter.GutterMarks()
+        self.line_number_area.update()
+        if getattr(self, "minimap", None) is not None:
+            self.minimap.update()
+
+    def git_gutter_tooltip(self, pos: QPoint) -> str | None:
+        if not self.git_marks or pos.x() < self.line_number_area.width() - 8:
+            return None
+        block = self.cursorForPosition(QPoint(0, pos.y())).block()
+        return git_gutter.tooltip(self.git_marks, block.blockNumber())
+
     def line_number_area_paint_event(self, event):
         painter = QPainter(self.line_number_area)
         painter.fillRect(event.rect(), color("gutter-background"))
@@ -670,6 +716,8 @@ class CodeEditor(QPlainTextEdit):
         top = round(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
         bottom = top + round(self.blockBoundingRect(block).height())
 
+        marks = self.git_marks
+        bar_x = self.line_number_area.width() - 4
         while block.isValid() and top <= event.rect().bottom():
             if block.isVisible() and bottom >= event.rect().top():
                 painter.setPen(color("gutter-foreground"))
@@ -678,10 +726,27 @@ class CodeEditor(QPlainTextEdit):
                     self.fontMetrics().height(), Qt.AlignmentFlag.AlignRight,
                     str(block_number + 1),
                 )
+                kind = marks.lines.get(block_number)
+                if kind is not None:
+                    painter.fillRect(bar_x, top, 3, bottom - top, QColor(git_gutter.COLORS[kind]))
+                if block_number in marks.deleted:
+                    self._paint_deleted_mark(painter, bar_x, top)
+                if block_number == self.blockCount() - 1 and self.blockCount() in marks.deleted:
+                    self._paint_deleted_mark(painter, bar_x, bottom)
             block = block.next()
             top = bottom
             bottom = top + round(self.blockBoundingRect(block).height())
             block_number += 1
+
+    @staticmethod
+    def _paint_deleted_mark(painter: QPainter, x: int, y: int) -> None:
+        """Piros háromszög a sorhatáron: ott sorok törlődtek az utolsó commit óta."""
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(git_gutter.COLORS["deleted"]))
+        painter.drawPolygon(QPolygon([QPoint(x - 2, y - 4), QPoint(x + 4, y), QPoint(x - 2, y + 4)]))
+        painter.restore()
 
     def keyPressEvent(self, event):
         completion = self.completion if view_prefs.enabled(view_prefs.COMPLETION) else None
