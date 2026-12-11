@@ -36,7 +36,16 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_NAME
-from ui import ai, explain, fonts, git_ops, local_history, session, view_prefs
+from ui import (
+    ai,
+    explain,
+    fonts,
+    git_ops,
+    line_endings,
+    local_history,
+    session,
+    view_prefs,
+)
 from ui.about_dialog import AboutDialog
 from ui.branch_compare import BranchCompareDialog
 from ui.branch_delete_dialog import (
@@ -82,6 +91,7 @@ from ui.preview import PreviewPanel, preview_kind
 from ui.problems import ProblemsPanel
 from ui.progress_widgets import ClassicProgress, KnightRiderBar
 from ui.project_tree import ProjectTreeWidget
+from ui.ribbon import RibbonBar
 from ui.search_panel import SearchPanel
 from ui.settings import (
     TOOLBAR_STYLES,
@@ -275,6 +285,10 @@ class MiniIDE(QMainWindow):
             self.view_hover_action.setEnabled(False)
             self.view_hover_action.setText("Súgó rámutatáskor – telepítsd: sudo apt install python3-jedi")
         self.view_minimap_action = view_toggle("Minimap (kódtérkép)", self._set_minimap_visible)
+        self.view_git_gutter_action = view_toggle("Git-jelzés a sorszámoknál", self._set_git_gutter_enabled)
+        self.view_git_gutter_action.setToolTip(
+            "Zöld: új sor, kék: módosított, piros háromszög: törölt sorok – az utolsó commithoz képest"
+        )
         self.view_completion_action = view_toggle(
             "Kódkiegészítés gépelés közben", lambda on: view_prefs.set_enabled(view_prefs.COMPLETION, on)
         )
@@ -327,13 +341,13 @@ class MiniIDE(QMainWindow):
         self.fix_invisibles_action.triggered.connect(self.fix_invisibles_in_current)
         view_prefs.editor_prefs.changed.connect(self._sync_invisible_actions)
 
-        # Eszköztár: mód (standard / szalag – később) és szövegstílus
+        # Eszköztár: mód (standard / szalag – ui/ribbon.py) és szövegstílus
         self.toolbar_mode_group = QActionGroup(self)
         self.toolbar_standard_action = QAction("Standard eszköztár", self, checkable=True)
-        self.toolbar_ribbon_action = QAction("Szalag / ribbon (hamarosan)", self, checkable=True)
-        self.toolbar_ribbon_action.setEnabled(False)
-        for action in (self.toolbar_standard_action, self.toolbar_ribbon_action):
+        self.toolbar_ribbon_action = QAction("Szalag (ribbon)", self, checkable=True)
+        for action, mode in ((self.toolbar_standard_action, "standard"), (self.toolbar_ribbon_action, "ribbon")):
             self.toolbar_mode_group.addAction(action)
+            action.triggered.connect(lambda _c=False, md=mode: self._set_toolbar_mode(md))
         self.toolbar_standard_action.setChecked(True)
 
         self.toolbar_style_group = QActionGroup(self)
@@ -513,7 +527,7 @@ class MiniIDE(QMainWindow):
     def _setup_menubar(self):
         menubar = self.menuBar()
 
-        file_menu = menubar.addMenu("Fájl")
+        file_menu = self.file_menu = menubar.addMenu("Fájl")
         file_menu.addAction(self.new_file_action)
         file_menu.addAction(self.new_folder_action)
         file_menu.addSeparator()
@@ -545,12 +559,12 @@ class MiniIDE(QMainWindow):
         view_menu.addAction(self.view_statusbar_action)
         view_menu.addAction(self.preview_action)
         view_menu.addAction(self.view_minimap_action)
-        zoom_menu = view_menu.addMenu("Nagyítás")
+        zoom_menu = self.zoom_menu = view_menu.addMenu("Nagyítás")
         zoom_menu.addAction(self.zoom_in_action)
         zoom_menu.addAction(self.zoom_out_action)
         zoom_menu.addAction(self.zoom_reset_action)
         view_menu.addSeparator()
-        toolbar_menu = view_menu.addMenu("Eszköztár")
+        toolbar_menu = self.toolbar_menu = view_menu.addMenu("Eszköztár")
         toolbar_menu.addAction(self.toolbar_standard_action)
         toolbar_menu.addAction(self.toolbar_ribbon_action)
         toolbar_menu.addSeparator()
@@ -560,8 +574,9 @@ class MiniIDE(QMainWindow):
         view_menu.addAction(self.view_ruff_action)
         view_menu.addAction(self.view_lens_action)
         view_menu.addAction(self.view_hover_action)
+        view_menu.addAction(self.view_git_gutter_action)
         view_menu.addAction(self.view_completion_action)
-        invisible_menu = view_menu.addMenu("Láthatatlan karakterek")
+        invisible_menu = self.invisible_menu = view_menu.addMenu("Láthatatlan karakterek")
         invisible_menu.setToolTipsVisible(True)
         for action in self.whitespace_actions.values():
             invisible_menu.addAction(action)
@@ -652,13 +667,110 @@ class MiniIDE(QMainWindow):
             button = self.toolbar.widgetForAction(action)
             if isinstance(button, QToolButton):
                 button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
-        self.apply_toolbar_style()
         self._apply_icons()
         theme_signals.changed.connect(self._apply_icons)
+        self._setup_ribbon()
+        self.apply_toolbar_style()
+
+    # Szalag (ribbon) mód: fülek → csoportok → akciók. A menüsor szalag módban rejtve van,
+    # ezért MINDEN menüpontnak itt is szerepelnie kell (új menüpontnál ide is vedd fel).
+    # Elem: akció neve ("-" előtaggal: kis gomb akkor is, ha van ikonja),
+    # vagy "@menü_attribútum|Felirat" lenyíló gomb egy almenühöz.
+    RIBBON_LAYOUT = (
+        ("Kezdőlap", (
+            ("Fájl", ("new_file_action", "open_folder_action", "open_file_action", "save_action")),
+            ("Visszavonás", ("undo_action", "redo_action")),
+            ("Futtatás", ("run_action", "stop_action")),
+            ("Eszközök", ("open_terminal_action", "preview_action")),
+            ("Kiadás", ("build_backup_action",)),
+        )),
+        ("Kód", (
+            ("Keresés", ("find_action", "replace_action", "search_project_action")),
+            ("Javítás", ("format_action", "fix_invisibles_action")),
+        )),
+        ("Nézet", (
+            ("Panelek", ("view_tree_action", "view_panel_action", "view_statusbar_action",
+                         "-preview_action", "view_minimap_action")),
+            ("Nagyítás", ("zoom_in_action", "zoom_out_action", "zoom_reset_action")),
+            ("Kódsegítség", ("view_ruff_action", "view_lens_action", "view_hover_action",
+                             "view_completion_action", "view_git_gutter_action",
+                             "@invisible_menu|Láthatatlan karakterek")),
+            ("Eszköztár", ("@toolbar_menu|Eszköztár mód",)),
+        )),
+        ("Futtatás", (
+            ("Futtatás", ("run_action", "stop_action", "run_terminal_action")),
+            ("Környezet", ("setup_script_action",)),
+            ("Csomag", ("package_action", "build_backup_action")),
+            ("Terminál", ("open_terminal_action", "external_terminal_action")),
+        )),
+        ("Súgó", (
+            ("Súgó", ("help_action", "legend_action", "about_action")),
+        )),
+    )
+
+    def _setup_ribbon(self):
+        """A szalag egy rögzített, saját eszköztárban (#ribbonToolBar) ül a menüsor helyén."""
+        self._update_setup_script_action()  # a gomb már a végleges felirattal készüljön
+        self.ribbon = RibbonBar()
+        self.ribbon.set_file_menu(self.file_menu)
+        for tab_title, groups in self.RIBBON_LAYOUT:
+            page = self.ribbon.add_tab(tab_title)
+            for group_title, names in groups:
+                items = []
+                for name in names:
+                    if name.startswith("@"):
+                        attr, label = name[1:].split("|", 1)
+                        items.append((label, getattr(self, attr), None))
+                    elif name.startswith("-"):
+                        items.append(("small", getattr(self, name[1:])))
+                    else:
+                        items.append(getattr(self, name))
+                self.ribbon.add_group(page, group_title, items)
+        # A Futtatás fülön a venv-szkript neve / elérhetősége frissüljön (mint a menü megnyitásakor)
+        self.ribbon.tab_changed.connect(
+            lambda title: title == "Futtatás" and self._update_setup_script_action()
+        )
+        self.ribbon_toolbar = QToolBar("Szalag")
+        self.ribbon_toolbar.setObjectName("ribbonToolBar")
+        self.ribbon_toolbar.setMovable(False)
+        self.ribbon_toolbar.setFloatable(False)
+        self.ribbon_toolbar.toggleViewAction().setVisible(False)
+        self.ribbon_toolbar.addWidget(self.ribbon)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.ribbon_toolbar)
+        self.ribbon_toolbar.hide()
+        # Rejtett menüsornál a gyorsbillentyűk csak akkor működnek, ha az akciók az ablakon is ott vannak
+        for action in self._menu_actions(self.menuBar()):
+            self.addAction(action)
+
+    def _menu_actions(self, widget) -> list[QAction]:
+        """A menük összes valódi akciója, almenükkel együtt (a tisztán almenüt nyitó
+        „akciók” nélkül; a Visszavonás / Mégis menüjében lévő lépéslista sem kell)."""
+        actions = []
+        for action in widget.actions():
+            if action.isSeparator():
+                continue
+            if action in (self.undo_action, self.redo_action) or action.menu() is None:
+                actions.append(action)
+            else:
+                actions.extend(self._menu_actions(action.menu()))
+        return actions
+
+    def _set_toolbar_mode(self, mode: str):
+        """Nézet → Eszköztár: standard vagy szalag – minden nyitott ablakban."""
+        view_prefs.set_toolbar_mode(mode)
+        for window in _windows:
+            window.apply_toolbar_style()
 
     def apply_toolbar_style(self):
         self.toolbar.setToolButtonStyle(toolbar_style())
         self.toolbar.setIconSize(QSize(22, 22))
+        # Mód: standard eszköztár + menüsor, vagy szalag (a menüsor helyett)
+        if hasattr(self, "ribbon_toolbar"):
+            ribbon = view_prefs.toolbar_mode() == "ribbon"
+            self.toolbar.setVisible(not ribbon)
+            self.menuBar().setVisible(not ribbon)
+            self.ribbon_toolbar.setVisible(ribbon)
+            (self.toolbar_ribbon_action if ribbon else self.toolbar_standard_action).setChecked(True)
         # A Nézet → Eszköztár menü pipája kövesse (a Beállításokból is változhat)
         key = app_settings().value("appearance/toolbar_style", "beside")
         if key in self.toolbar_style_actions:
@@ -677,6 +789,7 @@ class MiniIDE(QMainWindow):
             (self.view_hover_action, view_prefs.HOVER, None),
             (self.preview_action, view_prefs.PREVIEW, self.preview.setVisible),
             (self.view_minimap_action, view_prefs.MINIMAP, None),
+            (self.view_git_gutter_action, view_prefs.GIT_GUTTER, None),
             (self.view_completion_action, view_prefs.COMPLETION, None),
         ):
             on = view_prefs.enabled(key)
@@ -763,6 +876,25 @@ class MiniIDE(QMainWindow):
             window.view_hover_action.blockSignals(True)
             window.view_hover_action.setChecked(on)
             window.view_hover_action.blockSignals(False)
+
+    @staticmethod
+    def _set_git_gutter_enabled(on: bool):
+        """Nézet → Git-jelzés a sorszámoknál – minden ablakban, minden szerkesztőre."""
+        view_prefs.set_enabled(view_prefs.GIT_GUTTER, on)
+        for window in _windows:
+            window.view_git_gutter_action.blockSignals(True)
+            window.view_git_gutter_action.setChecked(on)
+            window.view_git_gutter_action.blockSignals(False)
+            for editor in window._all_editors():
+                editor.update_git_marks()
+
+    def _all_editors(self) -> list[CodeEditor]:
+        return [w for i in range(self.tabs.count()) if isinstance(w := self.tabs.widget(i), CodeEditor)]
+
+    def _git_base_key(self) -> object:
+        """A szerkesztők HEAD-változatának gyorsítótár-kulcsa: commit / ágváltásra változik."""
+        info = self.git.info
+        return ("git", str(info.root), info.commit) if info else ("nincs-git", str(self.project_root))
 
     @staticmethod
     def _set_minimap_visible(on: bool):
@@ -912,6 +1044,8 @@ class MiniIDE(QMainWindow):
         )
         if hasattr(self, "venv_button"):
             self._refresh_interpreter_status()  # a venv-ikon is a színmódhoz igazodjon
+        if hasattr(self, "git"):
+            self._update_git_badge(self.git.info)  # a pötty színe is a színmódhoz igazodjon
 
     def _setup_statusbar(self):
         bar = self.statusBar()
@@ -955,6 +1089,14 @@ class MiniIDE(QMainWindow):
         self.cursor_label = QLabel()
         self.ruff_label = QLabel()
 
+        # Sorvég (LF / CRLF): megnyitáskor felismerve, mentéskor megőrizve; kattintva váltható
+        self.eol_menu = QMenu(self)
+        self.eol_menu.aboutToShow.connect(self._build_eol_menu)
+        self.eol_button = QToolButton()
+        self.eol_button.setAutoRaise(True)
+        self.eol_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.eol_button.setMenu(self.eol_menu)
+
         self.venv_menu = QMenu(self)
         self.venv_menu.aboutToShow.connect(self._build_interpreter_menu)
         self.venv_button = QToolButton()
@@ -994,6 +1136,7 @@ class MiniIDE(QMainWindow):
         fonts.zoom_signals.changed.connect(lambda _size: self._update_zoom_label())
 
         bar.addPermanentWidget(self.cursor_label)
+        bar.addPermanentWidget(self.eol_button)
         bar.addPermanentWidget(zoom_box)
         bar.addPermanentWidget(self.ruff_label)
         bar.addPermanentWidget(self.venv_button)
@@ -1166,14 +1309,16 @@ class MiniIDE(QMainWindow):
             return
 
         try:
-            content = path.read_text(encoding="utf-8")
+            content, eol = line_endings.read(path)
         except (OSError, UnicodeDecodeError) as exc:
             QMessageBox.warning(self, "Hiba", f"Nem sikerült megnyitni a fájlt:\n{exc}")
             return
 
         editor = CodeEditor(path)
+        editor.eol = eol
         editor.setPlainText(content)
         editor.is_dirty = False
+        editor.refresh_git_base(self._git_base_key())
         editor.document().modificationChanged.connect(
             lambda _modified, ed=editor: self._update_tab_title(ed)
         )
@@ -1238,8 +1383,36 @@ class MiniIDE(QMainWindow):
             line = cursor.blockNumber() + 1
             col = cursor.positionInBlock() + 1
             self.cursor_label.setText(f"Sor {line}, Oszlop {col}")
+            self.eol_button.setText(line_endings.NAMES[editor.eol])
+            self.eol_button.setToolTip(
+                f"Sorvég: {line_endings.DESCRIPTIONS[editor.eol]}\n"
+                "Mentéskor ezzel íródik vissza a fájl – kattintás: váltás"
+            )
+            self.eol_button.show()
         else:
             self.cursor_label.setText("")
+            self.eol_button.hide()
+
+    def _build_eol_menu(self):
+        self.eol_menu.clear()
+        editor = self.tabs.currentWidget()
+        if not isinstance(editor, CodeEditor):
+            return
+        for eol, text in line_endings.DESCRIPTIONS.items():
+            action = self.eol_menu.addAction(text)
+            action.setCheckable(True)
+            action.setChecked(editor.eol == eol)
+            action.triggered.connect(lambda _c=False, ed=editor, e=eol: self._set_eol(ed, e))
+
+    def _set_eol(self, editor: CodeEditor, eol: str):
+        """Sorvég váltása: a fül módosítottnak számít, mentéskor íródik át a fájl."""
+        if editor.eol == eol:
+            return
+        editor.eol = eol
+        editor.is_dirty = True
+        self._update_tab_title(editor)
+        self._update_cursor_label()
+        self._flash(f"Sorvég: {line_endings.NAMES[eol]} – mentéskor íródik át a fájl")
 
     def save_current_file(self) -> bool:
         editor = self.tabs.currentWidget()
@@ -1262,7 +1435,7 @@ class MiniIDE(QMainWindow):
                     previous = None
                 if previous is not None and previous != text:
                     local_history.record(editor.file_path, previous, "előző állapot a lemezen")
-            editor.file_path.write_text(text, encoding="utf-8")
+            line_endings.write(editor.file_path, text, editor.eol)
             local_history.record(editor.file_path, text, source)
             local_history.remove_backup(editor.file_path)
             editor.is_dirty = False
@@ -1363,7 +1536,7 @@ class MiniIDE(QMainWindow):
             return
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(editor.toPlainText(), encoding="utf-8")
+            line_endings.write(target, editor.toPlainText(), editor.eol)
         except OSError as exc:
             QMessageBox.critical(self, "Mentési hiba", str(exc))
             return
@@ -2017,6 +2190,10 @@ class MiniIDE(QMainWindow):
 
     def _on_git_info(self, info: GitInfo | None):
         self._update_conflict_bar()
+        key = self._git_base_key()
+        for editor in self._all_editors():
+            editor.refresh_git_base(key)
+        self._update_git_badge(info)
         if hasattr(self, "git_panel"):
             branch = info.branch if info else None
             if self.git_panel.root != self.git.root:
@@ -2058,6 +2235,21 @@ class MiniIDE(QMainWindow):
             tip.append(f"Követett ág: {info.upstream} (előtte {info.ahead}, mögötte {info.behind})")
         tip.append("\nKattints az ágváltáshoz")
         button.setToolTip("\n".join(tip))
+
+    def _update_git_badge(self, info: GitInfo | None):
+        """Pötty a bal oldali Git ikonon: kék = nem commitolt változás, piros = ütközés."""
+        if info is None or info.clean:
+            self.project_tree.set_view_badge(1, None, "Git" + ("" if info is None else " – nincs változás"))
+            return
+        parts = []
+        if info.conflicts:
+            parts.append(f"{info.conflicts} ütközés")
+        if info.changed:
+            parts.append(f"{info.changed} módosított")
+        if info.untracked:
+            parts.append(f"{info.untracked} új")
+        key = "diag-error" if info.conflicts else "menu-header"
+        self.project_tree.set_view_badge(1, color(key), "Git – " + ", ".join(parts))
 
     def _build_git_menu(self):
         menu = self.git_menu

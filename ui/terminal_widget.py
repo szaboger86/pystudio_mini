@@ -24,7 +24,13 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QMenu, QScrollBar, QWidget
 
 from ui.fonts import terminal_font
-from ui.theme import color, theme_signals
+from ui.theme import (
+    TERMINAL_THEMES,
+    color,
+    set_terminal_theme,
+    terminal_theme,
+    theme_signals,
+)
 
 APP_CURSOR_MODE = 1 << 5  # DECCKM (?1h) a pyte jelölésével
 
@@ -679,7 +685,19 @@ class TerminalWidget(QWidget):
         paste_action.setEnabled(self.running and bool(QGuiApplication.clipboard().text()))
         menu.addSeparator()
         select_action = menu.addAction("Mindent kijelöl")
+        menu.addSeparator()
+        colors = menu.addMenu("Konzol színe")
+        current = terminal_theme()
+        theme_actions = {}
+        for key, label in TERMINAL_THEMES.items():
+            action = colors.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(key == current)
+            theme_actions[action] = key
         chosen = menu.exec(event.globalPos())
+        if chosen in theme_actions:
+            set_terminal_theme(theme_actions[chosen])
+            return
         if chosen is copy_action:
             self.copy_selection()
         elif chosen is paste_action:

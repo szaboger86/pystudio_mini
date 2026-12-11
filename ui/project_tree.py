@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from PySide6.QtCore import QDir, QPoint, QSize, QSortFilterProxyModel, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFileSystemModel,
@@ -39,6 +40,29 @@ class ProjectFilterProxy(QSortFilterProxyModel):
         return model.fileName(index) not in self.IGNORED
 
 
+class ActivityButton(QToolButton):
+    """Az oldalsáv ikonsorának gombja; jobb felső sarkában jelzőpötty is lehet
+    (pl. a Git ikonon: nem commitolt változás van – lásd set_view_badge)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.badge: QColor | None = None
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.badge is None:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        size = 9
+        x, y = self.width() - size - 4, 4
+        # Vékony, a háttérrel egyező keret: bármilyen ikonon jól elválik
+        painter.setPen(QPen(self.palette().window().color(), 1.5))
+        painter.setBrush(self.badge)
+        painter.drawEllipse(x, y, size, size)
+        painter.end()
+
+
 class ProjectTreeWidget(QWidget):
     """Oldalsáv: fölül a projekt neve, alatta balra függőleges ikonsor (Mappanézet,
     Git…), jobbra a kiválasztott nézet. A fájlfa az első nézet."""
@@ -51,7 +75,9 @@ class ProjectTreeWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.fs_model = QFileSystemModel()
-        self.fs_model.setFilter(QDir.Filter.AllEntries | QDir.Filter.NoDotAndDotDot)
+        # A rejtett (ponttal kezdődő) fájlok is látszanak: .gitignore, .env, .github/…
+        # (a zajos mappákat – .git, .venv, gyorsítótárak – a ProjectFilterProxy.IGNORED rejti)
+        self.fs_model.setFilter(QDir.Filter.AllEntries | QDir.Filter.NoDotAndDotDot | QDir.Filter.Hidden)
 
         self.proxy_model = ProjectFilterProxy()
         self.proxy_model.setSourceModel(self.fs_model)
@@ -127,7 +153,7 @@ class ProjectTreeWidget(QWidget):
     def add_view(self, widget: QWidget, tooltip: str) -> QToolButton:
         """Új nézet az oldalsávba; a gomb ikonját a hívó állítja be (set_view_icon)."""
         index = self.views.addWidget(widget)
-        button = QToolButton()
+        button = ActivityButton()
         button.setObjectName("activityButton")
         button.setCheckable(True)
         button.setAutoRaise(True)
@@ -145,6 +171,14 @@ class ProjectTreeWidget(QWidget):
         button = self._activity_group.button(index)
         if button is not None:
             button.setIcon(icon)
+
+    def set_view_badge(self, index: int, badge: QColor | None, tooltip: str) -> None:
+        """Jelzőpötty az ikonon (None: nincs) és a hozzá tartozó tooltip."""
+        button = self._activity_group.button(index)
+        if isinstance(button, ActivityButton):
+            button.badge = badge
+            button.setToolTip(tooltip)
+            button.update()
 
     def show_view(self, index: int) -> None:
         self.views.setCurrentIndex(index)

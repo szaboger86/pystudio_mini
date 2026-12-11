@@ -11,6 +11,7 @@ from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QPlainTextEdit, QWidget
 
+from ui.git_gutter import COLORS as GUTTER_COLORS
 from ui.theme import color
 
 WIDTH = 100  # px
@@ -116,6 +117,14 @@ class Minimap(QWidget):
         region.setAlpha(28)
         top = first * self._line_height
         painter.fillRect(QRectF(0, top, self.width(), max(4.0, visible * self._line_height)), region)
+        # Git-jelzés (ui/git_gutter.py): színes csík a bal szélen, mint a szerkesztő sorszámainál
+        marks = getattr(self.editor, "git_marks", None)
+        if marks:
+            height = max(2.0, self._line_height)
+            for line, kind in marks.lines.items():
+                painter.fillRect(QRectF(1, line * self._line_height, 3, height), QColor(GUTTER_COLORS[kind]))
+            for line in marks.deleted:
+                painter.fillRect(QRectF(1, line * self._line_height - 1, 4, 2), QColor(GUTTER_COLORS["deleted"]))
         edge = QColor(color("gutter-foreground"))
         edge.setAlpha(80)
         painter.setPen(edge)
