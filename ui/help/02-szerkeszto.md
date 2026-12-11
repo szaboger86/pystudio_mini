@@ -36,6 +36,14 @@ Megjegyzésben és szövegben nem jelenik meg. Nézet → *Kódkiegészítés g�
 Ctrl+görgő, Ctrl++ / Ctrl+- / Ctrl+0, vagy az állapotsorban a **− 100% +** – a
 százalékra kattintva vissza az eredeti méretre. Minden szerkesztőre hat.
 
+## Sorvég (LF / CRLF)
+
+Az állapotsorban a sor/oszlop mellett: **LF** (Linux, macOS) vagy **CRLF** (Windows).
+Megnyitáskor a PyStudio felismeri a fájl sorvégét, és mentéskor azzal írja vissza –
+így egy Windowson készült fájlban egy betű átírása nem változtatja meg az összes sort
+(a git sem látja úgy, mintha minden sor módosult volna). Rákattintva átváltható; a
+váltás a következő mentéskor kerül a fájlba. Vegyes sorvégnél a többségi változat nyer.
+
 ## Minimap
 
 Nézet → *Minimap (kódtérkép)*: a fájl kicsinyített képe a jobb szélen; kattintva vagy
