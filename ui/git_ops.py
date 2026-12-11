@@ -1066,6 +1066,48 @@ def sync_counts(items: list[SyncItem]) -> tuple[int, int]:
     return down, up
 
 
+def commit_bodies(root: Path, shas: list[str]) -> dict[str, str]:
+    """A commitok leírása (az üzenet első sora utáni rész) egyetlen git-hívással: {sha: szöveg}."""
+    if not shas:
+        return {}
+    ok, out = run_git(root, "log", "--no-walk", "--format=%H%x1f%b%x1e", *shas, strip=False)
+    bodies: dict[str, str] = {}
+    if ok:
+        for record in out.split("\x1e"):
+            sha, _, body = record.strip("\n").partition("\x1f")
+            if sha.strip():
+                bodies[sha.strip()] = body.strip()
+    return bodies
+
+
+def sync_commits(root: Path, remote: str) -> tuple[list[tuple[CommitInfo, list[str]]], list[tuple[CommitInfo, list[str]]]]:
+    """(lejön, felmegy): a szinkronizálás commitjai EGYSZER felsorolva – ugyanaz a commit, ami
+    több ágon is rajta van, nem számít többször (az ágszámlálók ágonként összegeznek). Mindegyik
+    mellett az érintett ágak nevei; az azonos üzenetű commit egy sor; az összefésülő (merge) commitok kimaradnak, a legújabb elöl."""
+    down: dict[str, tuple[CommitInfo, list[str]]] = {}
+    up: dict[str, tuple[CommitInfo, list[str]]] = {}
+
+    def collect(target: dict, branch: str, commits: list[CommitInfo]) -> None:
+        for commit in commits:
+            # Azonos üzenet = ugyanaz a funkció (pl. a „Verzió 0.9.3” ágonként külön hash-t kap)
+            names = target.setdefault(commit.subject, (commit, []))[1]
+            if branch not in names:
+                names.append(branch)
+
+    for item in sync_plan(root, remote):
+        ref = f"{remote}/{item.branch}"
+        if item.action == "new_local":
+            collect(up, item.branch, _log(root, "--no-merges", item.branch, "--not", f"--remotes={remote}"))
+        elif item.action == "new_remote":
+            collect(down, item.branch, _log(root, "--no-merges", ref, "--not", "--branches"))
+        else:
+            if item.behind:
+                collect(down, item.branch, _log(root, "--no-merges", f"{item.branch}..{ref}"))
+            if item.ahead:
+                collect(up, item.branch, _log(root, "--no-merges", f"{ref}..{item.branch}"))
+    return list(down.values()), list(up.values())
+
+
 def fast_forward_branch(root: Path, branch: str, remote_ref: str, current: bool) -> tuple[bool, str]:
     """A helyi ág előreléptetése a távolira – csak előre (fast-forward), felülírás nélkül.
     A jelenlegi ágnál merge --ff-only (a munkamappa is frissül); a többinél egy helyi

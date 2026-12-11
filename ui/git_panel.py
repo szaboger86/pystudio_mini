@@ -28,6 +28,7 @@ from PySide6.QtGui import (
     QShortcut,
 )
 from PySide6.QtWidgets import (
+    QDialog,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -684,6 +685,16 @@ class GitPanel(QWidget):
             if not ok:
                 self._remote_failed("Szinkronizálás nem sikerült", out)
                 return
+            # Ha lefelé is jön valami (csak lefelé, vagy mindkét irányba): előbb egy ablak megmutatja,
+            # mi jön le és mi megy fel. Ha csak felfelé van mozgás, nincs ablak (mint eddig).
+            down, _up = git_ops.sync_counts(git_ops.sync_plan(root, remote))
+            if down:
+                from ui.sync_preview import SyncPreviewDialog
+
+                incoming, outgoing = git_ops.sync_commits(root, remote)
+                if SyncPreviewDialog(self, root, incoming, outgoing).exec() != QDialog.DialogCode.Accepted:
+                    self.refresh()
+                    return
             self._sync_after_fetch(root, remote)
 
         self._run_remote(["fetch", "--prune", remote], "szinkronizálás: letöltés…", fetched)
