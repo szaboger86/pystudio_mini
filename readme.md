@@ -54,6 +54,9 @@ pystudio_mini/
     ├── branch_switch_dialog.py # Ágváltás kérdőablak + „Új ág innen…” ablak
     ├── commit_view.py         # Commit / változás megtekintése: Összesítés + Összehasonlítás
     ├── session.py             # Munkamenet visszaállítása induláskor + Legutóbbi projektek
+    ├── ribbon.py              # Szalag (ribbon) eszköztár – hófehér, Office-szerű (styles/ribbon.qss)
+    ├── git_gutter.py          # Git-jelzés a sorszámoknál (új / módosított / törölt sor a HEAD-hez képest)
+    ├── line_endings.py        # Sorvég (LF / CRLF) felismerése és megőrzése mentéskor
     ├── local_history.py       # Helyi előzmények, automatikus mentés, vészmentés (összeomlás)
     ├── history_dialog.py      # Helyi előzmények ablak (összehasonlítás, visszaállítás)
     ├── invisibles.py          # Láthatatlan / álcázott karakterek felismerése és javítása

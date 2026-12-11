@@ -16,7 +16,8 @@ PROJECT_TREE = "view/project_tree"
 PREVIEW = "view/preview"
 COMPLETION = "view/completion"  # kódkiegészítés gépelés közben (ui/completion.py)
 MINIMAP = "view/minimap"  # kódtérkép a szerkesztő jobb szélén (ui/minimap.py)
-TOOLBAR_MODE = "view/toolbar_mode"  # "standard" | "ribbon" (szalag – később)
+GIT_GUTTER = "view/git_gutter"  # git-jelzés a sorszámoknál (ui/git_gutter.py)
+TOOLBAR_MODE = "view/toolbar_mode"  # "standard" | "ribbon" (szalag, ui/ribbon.py)
 
 _DEFAULTS = {
     RUFF: True,
@@ -28,6 +29,7 @@ _DEFAULTS = {
     PREVIEW: False,
     MINIMAP: False,
     COMPLETION: True,
+    GIT_GUTTER: True,
 }
 
 
@@ -46,6 +48,11 @@ def set_enabled(key: str, value: bool) -> None:
 def toolbar_mode() -> str:
     value = str(_settings().value(TOOLBAR_MODE, "standard"))
     return value if value in ("standard", "ribbon") else "standard"
+
+
+def set_toolbar_mode(mode: str) -> None:
+    if mode in ("standard", "ribbon"):
+        _settings().setValue(TOOLBAR_MODE, mode)
 
 
 # --- Láthatatlan karakterek (Nézet menü + Beállítások → Megjelenés → Szerkesztő) ----

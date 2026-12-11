@@ -38,6 +38,8 @@ eltűnik, és a program átáll rá.
 - **Másolás**: kijelölés, majd **Ctrl+C** (kijelölés nélkül a Ctrl+C megszakít) vagy
   Ctrl+Shift+C. **Beillesztés**: Ctrl+V / Ctrl+Shift+V / középső gomb.
 - **Jobb klikk**: Másolás, Beillesztés, Mindent kijelöl (a teljes előzménnyel).
+- **Konzol színe**: sötét (Breeze) vagy fehér – jobb klikk → *Konzol színe*, vagy
+  Beállítások → Megjelenés → Színek. Csak a konzolra hat, a felület többi részére nem.
 - **Görgetés**: egérgörgő, görgetősáv, **Shift+PageUp/PageDown**, Shift+Home/End.
 - **Kijelölés visszafelé**: húzd a kijelölést a panel teteje fölé – magától görget.
   Dupla klikk: egy szó.

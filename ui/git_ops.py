@@ -158,6 +158,8 @@ def new_work(root: Path, target: str, source: str) -> list[str] | None:
     - aminek tartalomra azonos másolata már megvan a target-en (git --cherry-pick),
     - az összefésülő (merge) commit – a tartalma a beszámolt commitokból jön,
     - ami csak a verziófájlt módosítja (VERSION_FILES – ágonként saját),
+    - aminek a verziófájlon kívüli része már megvan a target-en (pl. a fejlesztesi-allapot.md
+      dátumsora egy „Verzió x.y.z” commitban),
     - amit a PyStudio már kiválogatott ide (picked_commits)."""
     ok, out = run_git(root, "log", "--right-only", "--cherry-pick", "--no-merges", "--name-only",
                       "--format=%x1e%H", f"{target}...{source}", strip=False)
@@ -173,7 +175,36 @@ def new_work(root: Path, target: str, source: str) -> list[str] | None:
         if sha in picked or (files and all(f in VERSION_FILES for f in files)):
             continue
         shas.append(sha)
+    if shas:
+        # A verziócommit a verziófájl mellett mást is módosíthat (pl. a fejlesztesi-allapot.md
+        # dátumsorát). A git --cherry-pick ezt nem ismeri fel másolatként, mert a verziófájl
+        # ágonként eltér – ezért a verziófájlok nélkül is összevetjük a két oldalt.
+        already = set(_fingerprints(root, "--left-only", target, source).values())
+        own = _fingerprints(root, "--right-only", target, source)
+        shas = [sha for sha in shas if own.get(sha) not in already]
     return shas
+
+
+def _fingerprints(root: Path, side: str, target: str, source: str) -> dict[str, tuple[str, ...]]:
+    """Commitonként a változás „ujjlenyomata” a verziófájlok nélkül: csak a fájlnevek és a
+    hozzáadott / törölt sorok (-U0: a környező sorok és a sorszámok nem számítanak).
+    Ha egy commit a verziófájlokon kívül semmit nem módosít, nem kerül bele.
+    --full-history: útvonal-szűrésnél a git különben kihagyhatna oldalági commitokat."""
+    excludes = [f":(exclude){name}" for name in sorted(VERSION_FILES)]
+    ok, out = run_git(root, "log", side, "--no-merges", "--full-history", "-p", "-U0", "--no-color", "--no-ext-diff",
+                      "--format=%x1e%H", f"{target}...{source}", "--", ".", *excludes, strip=False)
+    if not ok:
+        return {}
+    prints = {}
+    for record in out.split("\x1e"):
+        lines = record.split("\n")
+        sha = lines[0].strip()
+        if not sha:
+            continue
+        body = tuple(line for line in lines[1:] if line[:1] in "+-" and line)
+        if body:
+            prints[sha] = body
+    return prints
 
 
 def ahead_count(root: Path, source: str, target: str) -> int | None:
