@@ -64,7 +64,7 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_ID
-from ui import ai, explain
+from ui import ai, claude_account, explain
 from ui.theme import theme_signals
 
 SYSTEM_PROMPT = (
@@ -122,6 +122,54 @@ def _settings() -> QSettings:
     return QSettings(APP_ID, APP_ID)
 
 
+# ------------------------------------------------------------------ beállítások (közös a
+# Beállítások ablak Claude → Claude Code panel fülével; változáskor minden panel frissül)
+
+DIRTY_TAB_MODES = {
+    "notify": ("Csak szóljon – a fül változatlan marad (alapértelmezett)",
+               ("A mentetlen változásaid megmaradnak; Claude módosítása a lemezen van. Mentéskor "
+                "a te változatod írja felül.")),
+    "ask": ("Kérdezze meg, újratöltse-e",
+            "Újratöltéskor a fül mentetlen változásai elvesznek (a helyi előzményekben megvannak)."),
+}
+
+
+class _Prefs(QObject):
+    changed = Signal(str)  # a megváltozott kulcs: mode / model / instructions / dirty_tab
+
+
+prefs = _Prefs()
+
+
+def saved_mode() -> str:
+    value = str(_settings().value("claude_panel/mode", "default"))
+    return value if value in {m[0] for m in MODES} else "default"
+
+
+def saved_model() -> str:
+    value = str(_settings().value("claude_panel/model", ""))
+    return value if value in {m[0] for m in MODELS} else ""
+
+
+def instructions() -> str:
+    return str(_settings().value("claude_panel/instructions", "")).strip()
+
+
+def dirty_tab_mode() -> str:
+    value = str(_settings().value("claude_panel/dirty_tab", "notify"))
+    return value if value in DIRTY_TAB_MODES else "notify"
+
+
+def set_pref(key: str, value: str) -> None:
+    _settings().setValue(f"claude_panel/{key}", value)
+    prefs.changed.emit(key)
+
+
+def system_prompt() -> str:
+    extra = instructions()
+    return SYSTEM_PROMPT + (f"\n\nA felhasználó saját utasítása:\n{extra}" if extra else "")
+
+
 # ------------------------------------------------------------------ folyamat
 
 
@@ -165,7 +213,7 @@ class ClaudeSession(QObject):
             "--include-partial-messages",
             "--permission-prompt-tool", "stdio",
             "--permission-mode", mode,
-            "--append-system-prompt", SYSTEM_PROMPT,
+            "--append-system-prompt", system_prompt(),
         ]
         if model:
             args += ["--model", model]
@@ -417,6 +465,7 @@ class ClaudePanel(QFrame):
         self._clock.timeout.connect(self._update_status)
 
         self._build_ui()
+        claude_account.signals.changed.connect(self._render)
         self._update_usage()
         self._render()
         self._update_controls()
@@ -532,10 +581,9 @@ class ClaudePanel(QFrame):
         self.context_button.clicked.connect(self.insert_context)
         bottom.addWidget(self.context_button)
         # Mód és modell: ikonos menügomb (keskeny panelen is elfér); a felirat a menüben van
-        saved_mode = str(_settings().value("claude_panel/mode", "default"))
-        self.mode = saved_mode if saved_mode in {m[0] for m in MODES} else "default"
-        saved_model = str(_settings().value("claude_panel/model", ""))
-        self.model = saved_model if saved_model in {m[0] for m in MODELS} else ""
+        self.mode = saved_mode()
+        self.model = saved_model()
+        prefs.changed.connect(self._on_pref_changed)
         self.mode_button = self._menu_button()
         self.model_button = self._menu_button()
         bottom.addWidget(self.mode_button)
@@ -582,14 +630,10 @@ class ClaudePanel(QFrame):
                     button.setToolTip(f"{title}: <b>{label}</b>" + (f"<br>{hint}" if hint else ""))
 
     def _set_mode(self, mode: str) -> None:
-        self.mode = mode
-        self._refresh_choice_buttons()
-        self._on_mode_changed()
+        set_pref("mode", mode)  # → _on_pref_changed (minden nyitott panelen)
 
     def _set_model(self, model: str) -> None:
-        self.model = model
-        self._refresh_choice_buttons()
-        self._on_model_changed()
+        set_pref("model", model)
 
     def focus_input(self) -> None:
         self.input.setFocus()
@@ -656,6 +700,8 @@ class ClaudePanel(QFrame):
             return
         if self.root is None:
             self._add_error("Előbb nyiss meg egy projektet – Claude a projekt mappájában dolgozik.")
+            return
+        if not self.session.running and not claude_account.ensure_ready(self, "Claude Code panel"):
             return
         if not self.session.running:
             error = self.session.start(
@@ -1016,17 +1062,19 @@ class ClaudePanel(QFrame):
 
     # ---------------------------------------------------------------- beállítások
 
-    def _on_mode_changed(self) -> None:
-        mode = self.mode
-        _settings().setValue("claude_panel/mode", mode)
-        if self.session.running:
-            self.session.control({"subtype": "set_permission_mode", "mode": mode})
-
-    def _on_model_changed(self) -> None:
-        model = self.model
-        _settings().setValue("claude_panel/model", model)
-        if self.session.running:
-            self.session.control({"subtype": "set_model", "model": model or "default"})
+    def _on_pref_changed(self, key: str) -> None:
+        """A panel ikonjairól vagy a Beállítások ablakból: a futó beszélgetésre is érvényes."""
+        if key == "mode" and saved_mode() != self.mode:
+            self.mode = saved_mode()
+            if self.session.running:
+                self.session.control({"subtype": "set_permission_mode", "mode": self.mode})
+        elif key == "model" and saved_model() != self.model:
+            self.model = saved_model()
+            if self.session.running:
+                self.session.control({"subtype": "set_model", "model": self.model or "default"})
+        else:
+            return
+        self._refresh_choice_buttons()
 
     def _fill_more_menu(self) -> None:
         menu = self.more_menu
@@ -1098,6 +1146,9 @@ class ClaudePanel(QFrame):
 
     def _on_link(self, url: QUrl) -> None:
         text = url.toString()
+        if text.startswith("setup:"):
+            claude_account.run_setup(self)
+            return
         if text.startswith("goto:"):
             path, _, line = text[5:].rpartition(":")
             if path and line.isdigit():
@@ -1125,7 +1176,15 @@ class ClaudePanel(QFrame):
         dim = "#777777" if light else "#9a9a9a"
         ok, bad, warn = ("#2e7d32", "#c62828", "#b26a00") if light else ("#81c784", "#e57373", "#ffb74d")
         if not self._entries:
-            if self.root is None:
+            if not claude_account.ready():
+                status = claude_account.status()
+                action = "Telepítés és bejelentkezés…" if not status.installed else "Bejelentkezés…"
+                hint = (
+                    "A panelhez be kell jelentkezni a Claude-fiókba (egyszer kell, utána a Ⓒ "
+                    "magyarázat és a ✨ AI-segédek is működnek).<br><br>"
+                    f'<a href="setup:">{action}</a>'
+                )
+            elif self.root is None:
                 hint = "Nyiss meg egy projektet – Claude a projekt mappájában dolgozik."
             else:
                 hint = (

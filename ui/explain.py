@@ -16,7 +16,7 @@ Részletes kódmagyarázat Claude-dal (a gépen lévő Claude Code parancson ker
 - A válasz megmarad. Alapból a PROJEKTBEN (.pystudio/explain/<fájl>/<név>.md) – így
   gittel a többi gépre is átkerül, és olvasható Markdownként a GitHubon is. Ha a kód
   azóta változott, a régi magyarázat „⚠ elavult” jelzéssel látszik (Újra = friss).
-  Beállítások → Kódmagyarázat → Tárolás: „csak ezen a gépen” módban a régi helyen,
+  Beállítások → Claude → Kódmagyarázat → Hova mentse: „csak ezen a gépen” módban a régi helyen,
   a ~/.local/share/PyStudioMini/explain/ mappában (projekten kívüli fájloknál is ott).
 """
 
@@ -181,6 +181,10 @@ def mark_kind(project_root: Path | None, name: str) -> str | None:
         return "readme"
     if mode == "readme" or claude_command() is None:
         return None
+    from ui import claude_account  # körkörös import elkerülése
+
+    if not claude_account.ready():
+        return None  # bejelentkezés nélkül csak a readme-s (ⓘ) jel
     return "claude"
 
 
@@ -498,7 +502,7 @@ class ExplainPanel(QWidget):
         cancel = QPushButton("Mégse")
         cancel.clicked.connect(self._declined)
         self.never_ask = QCheckBox("Ne kérdezd többet")
-        self.never_ask.setToolTip("Visszakapcsolható: Beállítások → Kódmagyarázat")
+        self.never_ask.setToolTip("Visszakapcsolható: Beállítások → Claude → AI-segédek")
         row.addWidget(self.ask_button)
         row.addWidget(cancel)
         row.addStretch(1)
@@ -527,7 +531,7 @@ class ExplainPanel(QWidget):
             "(nem fogy token)<br>"
             "<b style='color:#F67400'>Ⓒ</b> – Claude magyarázza, mit csinál, hogyan és miért így "
             "(a Claude-előfizetésed keretéből; előtte megkérdezi)</p>"
-            "<p>Beállítások → Kódmagyarázat.</p>"
+            "<p>Beállítások → Claude → Kódmagyarázat.</p>"
         )
 
     # -------------------------------------------------------------- kérés
@@ -606,15 +610,17 @@ class ExplainPanel(QWidget):
             self.view.setHtml(render_markdown(cache.read_text(encoding="utf-8")))
             self.again_button.setEnabled(True)
             return
+        from ui import claude_account  # körkörös import elkerülése
+
+        if claude_command() is None or not claude_account.ensure_ready(self, "Ⓒ Kódmagyarázat"):
+            self._fail("Claude-magyarázathoz bejelentkezés kell (Beállítások → Claude → Fiók); "
+                       "addig a readme-s (ⓘ) leírás és a rámutatásos súgó működik.")
+            return
         if not force and confirm_claude() and not getattr(self, "_confirmed_once", False):
             self._ask_first()
             return
         self._confirmed_once = False
         command = claude_command()
-        if command is None:
-            self._fail("Nem találom a Claude Code parancsot (claude). Telepítés és bejelentkezés "
-                       "után működik; addig a gyors rámutatásos súgó marad.")
-            return
         self.view.setHtml("")
         self.again_button.setEnabled(False)
         self._started = time.time()

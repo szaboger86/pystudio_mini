@@ -9,7 +9,7 @@
 Mind a gépen lévő Claude Code-ot hívja (`claude -p`), ugyanúgy, mint a kódmagyarázó
 (ui/explain.py): a felhasználó saját előfizetéséből, eszközök NÉLKÜL – Claude csak a
 neki átadott szöveget látja, nem olvas, nem ír fájlt, nem futtat parancsot.
-Előtte rákérdez (Beállítások → Kódmagyarázat → „Kérdezzen…”). A hiba-magyarázatokat
+Előtte rákérdez (Beállítások → Claude → AI-segédek → „Kérdezzen…”). A hiba-magyarázatokat
 megjegyzi (ugyanarra a hibára ugyanabban a kódban nem kérdez újra).
 """
 
@@ -61,11 +61,13 @@ class ClaudeJob(QObject):
 
     def start(self, prompt: str, system_prompt: str = SYSTEM_PROMPT, effort: str = "low") -> bool:
         """effort: a gondolkodás mértéke – low (commit üzenet, hiba), medium (ellenőrzés)."""
+        from ui import claude_account  # körkörös import elkerülése
+
         command = explain.claude_command()
-        if command is None:
+        if command is None or not claude_account.ready():
             self.failed.emit(
-                "Nem találom a Claude Code parancsot (claude).",
-                "Telepítés és bejelentkezés után működik (terminálban: claude).",
+                "Nincs bejelentkezve a Claude-fiókba – Beállítások → Claude → Fiók.",
+                "A Claude Code telepítése és a bejelentkezés után működik.",
             )
             return False
         self.stop()
@@ -139,7 +141,12 @@ class ClaudeJob(QObject):
 
 
 def confirm(parent: QWidget, what: str, detail: str = "") -> bool:
-    """Rákérdezés Claude hívása előtt (a keretből fogy); kikapcsolható."""
+    """Rákérdezés Claude hívása előtt (a keretből fogy); kikapcsolható. Bejelentkezés
+    nélkül előbb a bejelentkezést ajánlja fel."""
+    from ui import claude_account  # körkörös import elkerülése
+
+    if not claude_account.ensure_ready(parent, f"✨ {what}"):
+        return False
     if not explain.confirm_claude():
         return True
     box = QMessageBox(parent)
@@ -151,7 +158,7 @@ def confirm(parent: QWidget, what: str, detail: str = "") -> bool:
         + "A Claude-előfizetésed keretéből megy (egy rövid kérdésnyi). Claude csak a neki "
         "átadott szöveget látja, fájlt nem olvas és nem ír."
     )
-    never = QCheckBox("Ne kérdezd többet (Beállítások → Kódmagyarázat)")
+    never = QCheckBox("Ne kérdezd többet (Beállítások → Claude → AI-segédek)")
     box.setCheckBox(never)
     box.setStandardButtons(
         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel

@@ -37,6 +37,8 @@ LOQ) között is ott folytatható a munka, ahol abbahagytad – GitHubon kereszt
 - **Claude Code panel** (Nézet, Ctrl+Alt+C): beszélgetés a jobb szélen, a projektben dolgozik;
   engedélykérés (különbséggel), @ aktív fájl, módosított fájlok újratöltése, jelzők:
   kontextus, 5 órás és heti keret
+- Beállítások → **Claude** (Fiók / Kódmagyarázat / AI-segédek / Claude Code panel): Claude Code
+  telepítése és bejelentkezés terminál nélkül; fiók nélkül csak a readme-s (ⓘ) magyarázat
 
 ## Git
 

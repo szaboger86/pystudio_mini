@@ -38,6 +38,8 @@ from PySide6.QtWidgets import (
 from app_version import APP_NAME
 from ui import (
     ai,
+    claude_account,
+    claude_panel,
     explain,
     fonts,
     git_ops,
@@ -501,6 +503,8 @@ class MiniIDE(QMainWindow):
         self.claude_panel.context_provider = self._claude_context
         self.claude_panel.hide()
         self.main_splitter.addWidget(self.claude_panel)
+        # Be- / kijelentkezéskor a def-sorok jelei (Ⓒ) azonnal kövessék
+        claude_account.signals.changed.connect(view_prefs.editor_prefs.changed.emit)
         self.main_splitter.setStretchFactor(0, 1)
         self.main_splitter.setStretchFactor(1, 4)
         self.main_splitter.setStretchFactor(2, 0)
@@ -920,8 +924,19 @@ class MiniIDE(QMainWindow):
                 if not isinstance(editor, CodeEditor) or editor.file_path.resolve() != target:
                     continue
                 if editor.is_dirty:
-                    self._flash(f"Claude módosította: {target.name} – a fülön mentetlen változás van, nem töltöm újra", 8000)
-                elif editor.reload_from_disk():
+                    if claude_panel.dirty_tab_mode() != "ask" or QMessageBox.question(
+                        self,
+                        "Claude módosította a fájlt",
+                        f"Claude módosította: {target.name}\n\nA fülön mentetlen változás van. "
+                        "Újratöltsem Claude változatával? (A mostani szöveg a helyi előzményekbe kerül.)",
+                    ) != QMessageBox.StandardButton.Yes:
+                        self._flash(
+                            f"Claude módosította: {target.name} – a fülön mentetlen változás van, nem töltöm újra",
+                            8000,
+                        )
+                        continue
+                    local_history.record(editor.file_path, editor.toPlainText(), "Claude módosítása előtt")
+                if editor.reload_from_disk():
                     self._update_tab_title(editor)
 
     def _run_claude_in_terminal(self, command: str):
