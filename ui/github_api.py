@@ -2,12 +2,14 @@
 # ----------------
 
 """
-GitHub REST API – a saját tárolók listája (Projekt letöltése a GitHubról ablakhoz).
+GitHub REST API – a saját tárolók listája (Projekt letöltése a GitHubról ablakhoz) és
+új tároló létrehozása böngésző nélkül (Új projekt, GitHubra tétel varázsló).
 
-A privát tárolók listáját a GitHub csak bejelentkezett kérésre adja ki; ehhez egy
-csak OLVASÓ, „fine-grained” token kell (Repository access: All repositories; jogosultság
-nem kell, a Metadata: Read-only magától benne van). Írni / törölni ezzel nem lehet.
-A letöltés (git clone) továbbra is SSH-kulccsal megy – a token csak a listához kell.
+Egy „fine-grained” token kell (Repository access: All repositories), jogosultságok:
+  - Metadata: Read-only (a listához – magától benne van)
+  - Administration: Read and write (tároló létrehozásához; a régi, csak olvasó token a
+    GitHubon utólag bővíthető: Edit → Permissions)
+A fájlok fel- és letöltése (git push / clone) továbbra is SSH-kulccsal megy.
 
 A token helye: a beállítások mappája mellett, külön fájlban (~/.config/PyStudioMini/
 github_token), csak a felhasználó olvashatja (0600) – mint a gh CLI hosts.yml-je.
@@ -43,9 +45,10 @@ TIMEOUT = 20
 class GitHubError(Exception):
     """Érthető, magyar hibaüzenettel."""
 
-    def __init__(self, message: str, auth: bool = False) -> None:
+    def __init__(self, message: str, auth: bool = False, status: int = 0) -> None:
         super().__init__(message)
         self.auth = auth  # a token a hiba oka (érvénytelen / lejárt / kevés jog)
+        self.status = status  # HTTP-állapotkód (0: nem HTTP-hiba)
 
 
 @dataclass
@@ -107,9 +110,24 @@ def new_token_page() -> str:
     """A token-létrehozó oldal, a névvel és leírással előre kitöltve."""
     query = {
         "name": f"PyStudio Mini – {socket.gethostname()}",
-        "description": "Csak olvasás: a tárolók listája a „Projekt letöltése a GitHubról” ablakhoz",
+        "description": "Tárolók listája és új tároló létrehozása (Metadata: read, Administration: write)",
     }
     return f"{TOKEN_PAGE}?{urlencode(query)}"
+
+
+# A token létrehozásának lépései (Projekt letöltése / Új projekt ablak)
+TOKEN_STEPS_HTML = (
+    "<ol>"
+    "<li><b>Token létrehozása ↗</b> – a GitHub oldala nyílik meg, a név már kitöltve.</li>"
+    "<li>Ott: <b>Expiration</b> – ameddig szeretnéd (pl. <i>No expiration</i> vagy 1 év); "
+    "<b>Repository access</b>: <i>All repositories</i>; lejjebb <b>Permissions → Repository "
+    "permissions</b>: <i>Administration</i> → <b>Read and write</b> (ezzel a <i>Metadata: "
+    "Read-only</i> magától bekerül). Ez kell a privát tárolók listájához és ahhoz, hogy a program "
+    "böngésző nélkül hozhasson létre tárolót.</li>"
+    "<li>Lent: <b>Generate token</b>, majd a <code>github_pat_…</code> kezdetű szöveg "
+    "másolása (a GitHub csak egyszer mutatja meg).</li>"
+    "<li>Beillesztés ide.</li></ol>"
+)
 
 
 # -------------------------------------------------------------------------- API
@@ -145,18 +163,19 @@ def parse_repos(items: list[dict]) -> list[Repo]:
     return repos
 
 
-def _get(url: str, token: str) -> tuple[list[dict], str | None]:
-    """Egy oldal a listából: (elemek, a következő oldal címe vagy None)."""
-    request = urllib.request.Request(url, headers={
+def _request(url: str, token: str, method: str = "GET", body: dict | None = None):
+    """Egy kérés: (JSON válasz, a fejlécek). Hibánál GitHubError, magyar üzenettel."""
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    request = urllib.request.Request(url, data=data, method=method, headers={
         "Accept": "application/vnd.github+json",
         "Authorization": f"Bearer {token}",
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "PyStudio-Mini",
+        **({"Content-Type": "application/json"} if data is not None else {}),
     })
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-            data = json.loads(response.read().decode("utf-8"))
-            link = response.headers.get("Link", "")
+            return json.loads(response.read().decode("utf-8") or "null"), response.headers
     except urllib.error.HTTPError as exc:
         if exc.code == 401:
             raise GitHubError("A GitHub nem fogadta el a tokent (érvénytelen vagy lejárt). "
@@ -164,13 +183,35 @@ def _get(url: str, token: str) -> tuple[list[dict], str | None]:
         if exc.code == 403:
             raise GitHubError("A GitHub elutasította a kérést (403) – a tokennek kevés a joga, "
                               "vagy túl sok kérés ment rövid idő alatt. Próbáld újra később.",
-                              auth=True) from exc
-        raise GitHubError(f"A GitHub hibát adott: HTTP {exc.code}") from exc
+                              auth=True, status=403) from exc
+        if exc.code == 422 and method == "POST":
+            raise GitHubError(_validation_message(exc), status=422) from exc
+        raise GitHubError(f"A GitHub hibát adott: HTTP {exc.code}", status=exc.code) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise GitHubError(f"Nincs kapcsolat a GitHubbal (hálózat?) – {exc}") from exc
     except ValueError as exc:
         raise GitHubError("A GitHub válasza nem értelmezhető.") from exc
-    found = re.search(r'<([^>]+)>;\s*rel="next"', link)
+
+
+def _validation_message(exc: urllib.error.HTTPError) -> str:
+    """422-es válasz (pl. foglalt név) érthető szövege."""
+    try:
+        payload = json.loads(exc.read().decode("utf-8"))
+    except (OSError, ValueError):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    texts = [e.get("message", "") for e in payload.get("errors") or [] if isinstance(e, dict)]
+    if any("already exists" in t for t in texts):
+        return "Ilyen nevű tárolód már van a GitHubon – válassz másik nevet."
+    detail = "; ".join(t for t in texts if t) or payload.get("message", "")
+    return f"A GitHub nem fogadta el: {detail or 'érvénytelen adat'}"
+
+
+def _get(url: str, token: str) -> tuple[list[dict], str | None]:
+    """Egy oldal a listából: (elemek, a következő oldal címe vagy None)."""
+    data, headers = _request(url, token)
+    found = re.search(r'<([^>]+)>;\s*rel="next"', headers.get("Link", ""))
     return (data if isinstance(data, list) else []), (found.group(1) if found else None)
 
 
@@ -188,6 +229,48 @@ def fetch_repos(token: str) -> list[Repo]:
     repos = parse_repos(items)
     repos.sort(key=lambda r: r.updated or datetime.min.replace(tzinfo=UTC), reverse=True)
     return repos
+
+
+CREATE_DENIED = (
+    "A token nem hozhat létre tárolót – kell neki az <b>Administration: Read and write</b> jog. "
+    f"<a href='{TOKEN_LIST_PAGE}'>Tokenek a GitHubon ↗</a> → a token → <b>Edit</b> → "
+    "<i>Repository permissions</i> → <b>Administration</b>: <i>Read and write</i> → <b>Update</b>. "
+    "(A token szövege nem változik, újra beilleszteni nem kell.)"
+)
+
+
+def create_repo(token: str, name: str, private: bool = True, description: str = "") -> Repo:
+    """Új, üres tároló a token gazdájánál (README / licenc nélkül – a feltöltés tölti meg)."""
+    body = {"name": name, "private": private, "description": description, "auto_init": False}
+    try:
+        data, _headers = _request(f"{API}/user/repos", token, method="POST", body=body)
+    except GitHubError as exc:
+        if exc.status == 403:
+            raise GitHubError(CREATE_DENIED, auth=True) from exc
+        raise
+    repos = parse_repos([data] if isinstance(data, dict) else [])
+    if not repos:
+        raise GitHubError("A GitHub válasza nem értelmezhető.")
+    return repos[0]
+
+
+class RepoCreator(QObject):
+    """Tároló létrehozása háttérszálon. finished(Repo | None, hibaüzenet, token-hiba-e)"""
+
+    finished = Signal(object, str, bool)
+
+    def start(self, token: str, name: str, private: bool, description: str = "") -> None:
+        import threading
+
+        def work():
+            try:
+                repo = create_repo(token, name, private, description)
+            except GitHubError as exc:
+                self.finished.emit(None, str(exc), exc.auth)
+                return
+            self.finished.emit(repo, "", False)
+
+        threading.Thread(target=work, daemon=True).start()
 
 
 class RepoFetcher(QObject):

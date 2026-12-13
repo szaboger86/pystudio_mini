@@ -23,11 +23,12 @@ Tovább gomb csak akkor aktív, ha a lépés sikerült (isComplete), siker után
 A lépéseket a program ellenőrzi, és ha egy sikerül, magától továbblép:
   1. SSH-kulcs ezen a gépen (ha nincs: létrehozza – ssh-keygen -t ed25519)
   2. Beenged-e a GitHub (ssh -T git@github.com; ha nem: kulcs másolása + a GitHub kulcsoldala)
-  3. Tároló: `git ls-remote` – ha nincs, a kitöltött github.com/new oldal nyílik meg a
-     böngészőben, és a program pár másodpercenként ránéz, mikor jött létre
+  3. Tároló: `git ls-remote` – ha nincs, és van GitHub-token (Administration: write), a
+     program maga hozza létre (API); különben a kitöltött github.com/new oldal nyílik meg
+     a böngészőben, és a program pár másodpercenként ránéz, mikor jött létre
   4. Összekötés (git@github.com:<felhasználó>/<tároló>.git) és a kipipált ágak feltöltése
 
-Token és jelszó nincs. Felülírás (force push) sincs: ha a GitHubon már van tartalom,
+Jelszó nincs (a token csak a tároló létrehozásához kell, ha van). Felülírás (force push) sincs: ha a GitHubon már van tartalom,
 csak összeköt és letölt (utána a Git panelen Frissítés, Feltöltés).
 """
 
@@ -286,6 +287,7 @@ class GitHubSetupDialog(QWizard):
         self.step_ok = [False] * 4
         self.failed: set[int] = set()
         self._job: QProcess | None = None
+        self._creator = None  # github_api.RepoCreator – tároló létrehozása token-nel
         self._busy_text: str | None = None
         self._key_started = False
         self._polls = 0
@@ -344,8 +346,8 @@ class GitHubSetupDialog(QWizard):
         # --- 3. Tároló
         box, self.repo_status = self._page(
             REPO, "Tároló a GitHubon",
-            "Ha még nincs, a böngészőben hozod létre: a program kitöltve nyitja meg az oldalt, "
-            "és figyeli, mikor készül el.",
+            "Ha még nincs, a program létrehozza (GitHub-tokennel), vagy a böngészőben hozod "
+            "létre: a program kitöltve nyitja meg az oldalt, és figyeli, mikor készül el.",
         )
         self.owner_edit = QLineEdit(known[0] if known else "")
         self.owner_edit.setPlaceholderText("felhasználó")
@@ -363,14 +365,17 @@ class GitHubSetupDialog(QWizard):
         box.insertLayout(box.indexOf(self.repo_status), name_row)
         for edit in (self.owner_edit, self.name_edit):
             edit.textEdited.connect(self._repo_edited)
-        self.create_repo_button = QPushButton("Létrehozás a GitHubon ↗")
-        self.create_repo_button.setToolTip(
+        self.create_repo_button = QPushButton()
+        self.create_repo_button.clicked.connect(self._create_repo)
+        self.browser_repo_button = QPushButton("Inkább böngészőben ↗")
+        self.browser_repo_button.setToolTip(
             "Megnyitja a kitöltött github.com/new oldalt – ott a Create repository gombot te nyomod meg"
         )
-        self.create_repo_button.clicked.connect(self._open_new_repo)
+        self.browser_repo_button.clicked.connect(self._open_new_repo)
         self.repo_check_button = QPushButton("Ellenőrzés")
         self.repo_check_button.clicked.connect(lambda: self._check_repo())
-        box.addLayout(self._row(self.create_repo_button, self.repo_check_button))
+        box.addLayout(self._row(self.create_repo_button, self.browser_repo_button, self.repo_check_button))
+        self._update_create_button()
         # Feltűnő sáv, amíg a böngészőben vár a GitHub oldala
         self.wait_banner = QFrame()
         self.wait_banner.setObjectName("githubWaitBanner")
@@ -513,12 +518,12 @@ class GitHubSetupDialog(QWizard):
         if back is not None:
             back.setEnabled(page > KEY and not busy)
         for button in (self.create_key_button, self.auth_retry_button, self.repo_check_button,
-                       self.create_repo_button, self.reopen_button):
+                       self.create_repo_button, self.browser_repo_button, self.reopen_button):
             button.setEnabled(not busy)
         owner, name = self._target()
         valid = is_valid_owner(owner) and is_valid_repo_name(name)
-        self.create_repo_button.setEnabled(not busy and valid)
-        self.repo_check_button.setEnabled(not busy and valid)
+        for button in (self.create_repo_button, self.browser_repo_button, self.repo_check_button):
+            button.setEnabled(not busy and valid)
 
     def _set_busy(self, text: str | None) -> None:
         self._busy_text = text
@@ -671,10 +676,13 @@ class GitHubSetupDialog(QWizard):
                 self._say(self.repo_status, "busy", f"Még nincs <b>{owner}/{name}</b> – várom a böngészőt…")
             else:
                 self.wait_banner.hide()
-                self._say(self.repo_status, "error",
-                          f"A GitHubon még nincs <b>{owner}/{name}</b>. Kattints a "
-                          "<b>Létrehozás a GitHubon ↗</b> gombra: a böngészőben kitöltve nyílik meg "
-                          "az oldal, ott csak a <b>Create repository</b> gombot kell megnyomni.")
+                if self._has_token():
+                    how = ("Kattints a <b>Létrehozás a GitHubon</b> gombra – a program a tokennel "
+                           "létrehozza, böngésző nélkül.")
+                else:
+                    how = ("Kattints a <b>Létrehozás a GitHubon ↗</b> gombra: a böngészőben kitöltve "
+                           "nyílik meg az oldal, ott csak a <b>Create repository</b> gombot kell megnyomni.")
+                self._say(self.repo_status, "error", f"A GitHubon még nincs <b>{owner}/{name}</b>. {how}")
         elif state == "error":
             self.step_ok[REPO] = False
             self._stop_waiting()
@@ -695,6 +703,60 @@ class GitHubSetupDialog(QWizard):
                 self.activateWindow()
             self._advance_later(REPO)
         self._update_nav()
+
+    @staticmethod
+    def _has_token() -> bool:
+        from ui import github_api  # itt: a github_api is ebből a modulból importál
+
+        return bool(github_api.load_token())
+
+    def _update_create_button(self) -> None:
+        """Tokennel: létrehozás böngésző nélkül (és mellette a böngészős tartalék); nélküle: böngésző."""
+        token = self._has_token()
+        self.create_repo_button.setText("Létrehozás a GitHubon" if token else "Létrehozás a GitHubon ↗")
+        self.create_repo_button.setToolTip(
+            "A program hozza létre a tárolót (GitHub-token: Administration – Read and write)" if token
+            else "Megnyitja a kitöltött github.com/new oldalt – ott a Create repository gombot te nyomod meg"
+        )
+        self.browser_repo_button.setVisible(token)
+
+    def _create_repo(self) -> None:
+        from ui import github_api
+
+        token = github_api.load_token()
+        owner, name = self._target()
+        # Az API a token gazdájánál hoz létre; szervezet alá (más tulajdonos) a böngésző kell
+        if not token or (self.username and owner.lower() != self.username.lower()):
+            self._open_new_repo()
+            return
+        self._stop_waiting()
+        self.wait_banner.hide()
+        self._say(self.repo_status, "busy", f"Létrehozás: <b>{owner}/{name}</b>…")
+        self._set_busy("Tároló létrehozása a GitHubon…")
+        # Szülő nélkül: ha közben bezárják az ablakot, a háttérszál még biztonságosan jelezhet
+        self._creator = github_api.RepoCreator()
+        self._creator.finished.connect(self._repo_created)
+        self._creator.start(token, name, self.private_check.isChecked())
+
+    def _repo_created(self, repo, error: str, _auth_error: bool) -> None:
+        self._creator = None
+        self._set_busy(None)
+        if repo is None:
+            self.step_ok[REPO] = False
+            self._say(self.repo_status, "error",
+                      f"{error}<br>Böngészőben is létrehozhatod: <b>Inkább böngészőben ↗</b>.")
+            self.repo_status.setOpenExternalLinks(True)
+            self._update_nav()
+            return
+        self.owner_edit.setText(repo.owner)
+        self.name_edit.setText(repo.name)
+        self.repo_state = "empty"
+        self.step_ok[REPO] = True
+        self.failed.discard(REPO)
+        self._say(self.repo_status, "ok", f"Létrehozva: <b>{repo.full_name}</b> "
+                  f"({'privát' if repo.private else 'nyilvános'}) – üres, mehet a feltöltés.")
+        self._update_nav()
+        self._advance_later(REPO)
 
     def _open_new_repo(self) -> None:
         owner, name = self._target()
@@ -854,6 +916,9 @@ class GitHubSetupDialog(QWizard):
         process.start(program, args)
 
     def _stop(self, *_args) -> None:
+        if self._creator is not None:
+            self._creator.finished.disconnect()
+            self._creator = None
         self._poll.stop()
         self._clock.stop()
         if self._job is not None:

@@ -179,6 +179,13 @@ class MiniIDE(QMainWindow):
         self.open_folder_action.setShortcut(QKeySequence("Ctrl+O"))
         self.open_folder_action.triggered.connect(self.open_folder)
 
+        self.new_project_action = QAction("Új projekt…", self)
+        self.new_project_action.setShortcut(QKeySequence("Ctrl+Alt+N"))
+        self.new_project_action.setToolTip(
+            "Új projektmappa kezdőfájlokkal és git-repóval – kérésre egyből a GitHubon is"
+        )
+        self.new_project_action.triggered.connect(self.new_project)
+
         self.clone_action = QAction("Projekt letöltése a GitHubról…", self)
         self.clone_action.setToolTip(
             "A GitHubon lévő tárolóid listájából: ami ezen a gépen még nincs, letölti és megnyitja"
@@ -571,6 +578,7 @@ class MiniIDE(QMainWindow):
         menubar = self.menuBar()
 
         file_menu = self.file_menu = menubar.addMenu("Fájl")
+        file_menu.addAction(self.new_project_action)
         file_menu.addAction(self.new_file_action)
         file_menu.addAction(self.new_folder_action)
         file_menu.addSeparator()
@@ -674,6 +682,7 @@ class MiniIDE(QMainWindow):
     ACTION_ICONS: ClassVar[dict[str, tuple[str, str]]] = {
         "new_file_action": ("document-new", "document-open"),
         "new_folder_action": ("folder-new", "folder-open"),
+        "new_project_action": ("project-development-new-template", "folder-open"),
         "save_as_action": ("document-save-as", "document-save"),
         "open_folder_action": ("folder-open", "folder-open"),
         "open_file_action": ("document-open", "document-open"),
@@ -722,7 +731,7 @@ class MiniIDE(QMainWindow):
     # vagy "@menü_attribútum|Felirat" lenyíló gomb egy almenühöz.
     RIBBON_LAYOUT = (
         ("Kezdőlap", (
-            ("Fájl", ("new_file_action", "open_folder_action", "open_file_action", "save_action")),
+            ("Fájl", ("new_project_action", "new_file_action", "open_folder_action", "open_file_action", "save_action")),
             ("Visszavonás", ("undo_action", "redo_action")),
             ("Futtatás", ("run_action", "stop_action")),
             ("Eszközök", ("open_terminal_action", "preview_action")),
@@ -1362,6 +1371,22 @@ class MiniIDE(QMainWindow):
         for i in range(self.tabs.count()):
             self._apply_tab_info(i)
         self._restart_terminal_if_running()
+
+    def new_project(self) -> None:
+        """Fájl → Új projekt… (ui/new_project.py) – helyben, kérésre a GitHubon is."""
+        from ui.new_project import NewProjectDialog
+
+        dialog = NewProjectDialog(self, session.recent_projects())
+        accepted = dialog.exec() == NewProjectDialog.DialogCode.Accepted
+        path = dialog.result_path
+        if path is None:
+            return
+        session.add_recent_project(path)
+        if not accepted:
+            self._flash(f"Létrehozva: {path.name} (Fájl → Legutóbbi projektek)", 6000)
+            return
+        window = self.open_project_folder(path)
+        window._flash(f"Új projekt: {path.name}")
 
     def open_from_github(self) -> None:
         """Fájl → Projekt letöltése a GitHubról… (ui/github_clone.py)."""
