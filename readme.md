@@ -24,6 +24,7 @@ pystudio_mini/
     ├── legend_dialog.py       # Súgó → Jelek és rövidítések (F1): M/A/D, ↑ ↓, ✔ … magyarázata
     ├── help_topics.py         # Súgó → Témakörök (Shift+F1); tartalom: ui/help/*.md
     ├── claude_account.py      # Claude-fiók: állapot (claude auth status), telepítés, bejelentkező ablak
+    ├── claude_mcp.py          # MCP-szerverek állapota (claude mcp list), Node.js telepítése (pkexec apt)
     ├── ai.py                  # ✨ AI-segédek: commit üzenet, ellenőrzés, Mit jelent? (claude -p)
     ├── claude_panel.py        # Claude Code panel (jobb szél): beszélgetés, engedélykérés, token-jelző
     ├── find_bar.py            # Ctrl+F / Ctrl+H: keresés és csere a fájlban

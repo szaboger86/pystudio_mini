@@ -39,6 +39,8 @@ LOQ) között is ott folytatható a munka, ahol abbahagytad – GitHubon kereszt
   kontextus, 5 órás és heti keret
 - Beállítások → **Claude** (Fiók / Kódmagyarázat / AI-segédek / Claude Code panel): Claude Code
   telepítése és bejelentkezés terminál nélkül; fiók nélkül csak a readme-s (ⓘ) magyarázat
+- Beállítások → Claude → **MCP-szerverek**: a Claude Code MCP-szervereinek állapota (✔ / ✘),
+  hiányzó Node.js (npx) telepítése egy gombbal, grafikus jelszókéréssel
 
 ## Git
 
@@ -78,4 +80,3 @@ LOQ) között is ott folytatható a munka, ahol abbahagytad – GitHubon kereszt
 ## Tervben / ötletek
 
 - preview ág csatornája „Előzetes verzió” (ha kell – egy sor a preview `app_version.py`-ban)
-- Claude Code: a desktop-commander MCP szerver nem csatlakozik – rendbe tenni
