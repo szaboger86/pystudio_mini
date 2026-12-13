@@ -16,6 +16,7 @@
 | F5 / Ctrl+F5 / Shift+F5 | Futtatás / külső terminálban / leállítás |
 | Ctrl+J | Alsó panel ki/be |
 | Ctrl+Shift+J | Terminál |
+| Ctrl+Alt+C | Claude Code panel (ki / be) |
 | Ctrl+Shift+V | Előnézet (Markdown, HTML) |
 | Ctrl+, | Beállítások |
 | F2 / Del | Átnevezés / Kukába (a projektfában) |

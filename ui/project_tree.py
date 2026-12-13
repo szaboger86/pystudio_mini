@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QSizePolicy,
     QStackedWidget,
     QToolButton,
     QTreeView,
@@ -136,6 +137,9 @@ class ProjectTreeWidget(QWidget):
         self._activity_group = QButtonGroup(self)
         self._activity_group.setExclusive(True)
         self.views = QStackedWidget()
+        # A QStackedWidget a legszélesebb nézet igényét venné alapul (a Git panel ~300 px),
+        # így a Mappanézet sem lehetne keskenyebb – csak a látható nézet számítson
+        self.views.currentChanged.connect(self._fit_views)
         self.add_view(files_page, "Mappanézet")
 
         body = QHBoxLayout()
@@ -153,6 +157,7 @@ class ProjectTreeWidget(QWidget):
     def add_view(self, widget: QWidget, tooltip: str) -> QToolButton:
         """Új nézet az oldalsávba; a gomb ikonját a hívó állítja be (set_view_icon)."""
         index = self.views.addWidget(widget)
+        self._fit_views(self.views.currentIndex())
         button = ActivityButton()
         button.setObjectName("activityButton")
         button.setCheckable(True)
@@ -166,6 +171,21 @@ class ProjectTreeWidget(QWidget):
         if index == 0:
             button.setChecked(True)
         return button
+
+    def _fit_views(self, current: int) -> None:
+        for i in range(self.views.count()):
+            policy = QSizePolicy.Policy.Preferred if i == current else QSizePolicy.Policy.Ignored
+            self.views.widget(i).setSizePolicy(policy, policy)
+        self.views.updateGeometry()
+        if self.layout() is not None:
+            self.layout().invalidate()  # a minimumSizeHint() már az új nézet szerint számoljon
+
+    def needed_width(self) -> int:
+        """A látható nézet legkisebb szélessége az oldalsávval együtt (a minimumSizeHint
+        nézetváltás után egy ideig még a régi nézet szerint számolna)."""
+        page = self.views.currentWidget()
+        page_min = page.minimumSizeHint().width() if page is not None else 0
+        return self.activity_bar.sizeHint().width() + max(0, page_min)
 
     def set_view_icon(self, index: int, icon) -> None:
         button = self._activity_group.button(index)

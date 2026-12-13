@@ -5,8 +5,9 @@
 Alkalmazásbeállítások (QSettings) és a Beállítások ablak.
 
 Felépítés (a Pénzügyi Napló Beállítások ablakának mintájára):
-- Bal oldalon kategóriagombok (Általános, Megjelenés, Mentés, Kódmagyarázat, Futtatás, Git).
+- Bal oldalon kategóriagombok (Általános, Megjelenés, Mentés, Claude, Futtatás, Git).
 - A Megjelenés oldal fülekre oszlik: Általános / Színek / Szerkesztő / Git nézet.
+- A Claude oldal fülei: Fiók / Kódmagyarázat / AI-segédek / Claude Code panel.
 - Jobb oldalon QStackedWidget mutatja az aktuális beállítási oldalt:
   oldalcím, rövid leírás, szakaszcímek.
 - A változások azonnal érvényesek; az ablak alján csak „Bezárás” gomb van.
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QRadioButton,
     QScrollArea,
@@ -37,7 +39,16 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_ID
-from ui import explain, fonts, indent, local_history, session, view_prefs
+from ui import (
+    claude_account,
+    claude_panel,
+    explain,
+    fonts,
+    indent,
+    local_history,
+    session,
+    view_prefs,
+)
 from ui.terminal import available_terminals
 from ui.theme import (
     COLOR_SCHEMES,
@@ -220,14 +231,14 @@ class SettingsDialog(QDialog):
         self.general_btn = self._create_category_button("Általános", "general")
         self.appearance_btn = self._create_category_button("Megjelenés", "appearance")
         self.save_btn = self._create_category_button("Mentés", "save")
-        self.explain_btn = self._create_category_button("Kódmagyarázat", "explain")
+        self.claude_btn = self._create_category_button("Claude", "claude")
         self.run_btn = self._create_category_button("Futtatás", "run")
         self.git_btn = self._create_category_button("Git", "git")
 
         layout.addWidget(self.general_btn)
         layout.addWidget(self.appearance_btn)
         layout.addWidget(self.save_btn)
-        layout.addWidget(self.explain_btn)
+        layout.addWidget(self.claude_btn)
         layout.addWidget(self.run_btn)
         layout.addWidget(self.git_btn)
         layout.addStretch(1)
@@ -258,12 +269,12 @@ class SettingsDialog(QDialog):
             ("general", self._build_general_page()),
             ("appearance", self._build_appearance_page()),
             ("save", self._build_save_page()),
-            ("explain", self._build_explain_page()),
+            ("claude", self._build_claude_page()),
             ("run", self._build_run_page()),
             ("git", self._build_git_page()),
         ):
             # A Megjelenés oldalon a fülek tartalma görget külön-külön
-            holder = page if key == "appearance" else self._scrollable(page)
+            holder = page if key in ("appearance", "claude") else self._scrollable(page)
             self._page_index[key] = self.stack.addWidget(holder)
         layout.addWidget(self.stack)
 
@@ -745,32 +756,152 @@ class SettingsDialog(QDialog):
         layout.addStretch(1)
         return page
 
-    def _build_explain_page(self) -> QWidget:
+    # ------------------------------------------------------------ Claude
+
+    def _build_claude_page(self) -> QWidget:
+        """Claude: Fiók / Kódmagyarázat / AI-segédek / Claude Code panel. Ami fiók nélkül nem
+        működik, az bejelentkezésig szürke (claude_account.ready())."""
         page, layout = self._new_page()
-        layout.addWidget(self._create_page_title("Kódmagyarázat"))
+        layout.addWidget(self._create_page_title("Claude"))
         layout.addWidget(
             self._create_description_label(
-                "Két szint: a gyors súgó rámutatáskor (aláírás, docstring – Megjelenés → Szerkesztő), "
-                "és a részletes magyarázat: a def / class sorok végén a jelre kattintva jobb oldalt, "
-                "az Előnézet mellett jelenik meg.<br>"
-                "<b style='color:#2980B9'>ⓘ</b> kék – helyi leírás a projekt readme.md-jéből, "
-                "<b>nem fogy token</b>.<br>"
-                "<b style='color:#F67400'>Ⓒ</b> narancs – Claude magyarázza, <b>a Claude-előfizetésed "
-                "keretéből</b> (előtte megkérdezi)."
+                "A gépen lévő Claude Code-ra épülő funkciók: Ⓒ kódmagyarázat, ✨ AI-segédek és a "
+                "Claude Code panel. A ⓘ (readme-ből vett) magyarázat fiók nélkül is működik."
+            )
+        )
+        self._claude_only: list[QWidget] = []  # bejelentkezés nélkül szürke
+        self._claude_banners: list[QWidget] = []  # „Előbb jelentkezz be” sávok
+        self.claude_tabs = QTabWidget()
+        self.claude_tabs.setObjectName("settingsTabs")
+        self.claude_tabs.setDocumentMode(True)
+        for title, builder in (
+            ("Fiók", self._build_claude_account),
+            ("Kódmagyarázat", self._build_claude_explain),
+            ("AI-segédek", self._build_claude_helpers),
+            ("Claude Code panel", self._build_claude_panel_tab),
+        ):
+            tab, tab_layout = self._new_page()
+            tab_layout.setContentsMargins(4, 10, 4, 0)
+            builder(tab, tab_layout)
+            tab_layout.addStretch(1)
+            self.claude_tabs.addTab(self._scrollable(tab), title)
+        layout.addWidget(self.claude_tabs, 1)
+        claude_account.signals.changed.connect(self._apply_claude_state)
+        claude_account.check()
+        self._apply_claude_state()
+        return page
+
+    def _claude_banner(self, layout: QVBoxLayout) -> None:
+        """Sáv a fül tetején, ha nincs bejelentkezve: gombbal a Fiók fülre."""
+        banner = QFrame()
+        banner.setObjectName("settingsClaudeBanner")
+        banner.setStyleSheet(
+            "#settingsClaudeBanner { border: 1px solid #f0a020; border-radius: 4px; "
+            "background: rgba(240, 160, 32, 0.12); }"
+        )
+        row = QHBoxLayout(banner)
+        row.setContentsMargins(8, 6, 8, 6)
+        text = QLabel("Ehhez be kell jelentkezni a Claude-fiókba.")
+        text.setWordWrap(True)
+        row.addWidget(text, 1)
+        go = QPushButton("Fiók fül…")
+        go.clicked.connect(lambda: self.claude_tabs.setCurrentIndex(0))
+        row.addWidget(go)
+        layout.addWidget(banner)
+        self._claude_banners.append(banner)
+
+    def _claude_section(self, layout: QVBoxLayout) -> QVBoxLayout:
+        """Egy tartó, ami bejelentkezés nélkül szürke; a beállítások ebbe kerülnek."""
+        box = QWidget()
+        box_layout = QVBoxLayout(box)
+        box_layout.setContentsMargins(0, 0, 0, 0)
+        box_layout.setSpacing(10)
+        layout.addWidget(box)
+        self._claude_only.append(box)
+        return box_layout
+
+    def _radios_with_hints(self, page, layout, options: dict, current: str, on_select) -> list[QRadioButton]:
+        labels = {key: label for key, (label, _hint) in options.items()}
+        radios = self._radio_group(page, labels, current, on_select)
+        for radio, (_label, hint) in zip(radios, options.values(), strict=True):
+            layout.addWidget(radio)
+            if hint:
+                note = self._create_description_label(hint)
+                note.setContentsMargins(26, 0, 0, 4)
+                layout.addWidget(note)
+        return radios
+
+    # --- Fiók
+
+    def _build_claude_account(self, _page: QWidget, layout: QVBoxLayout) -> None:
+        layout.addWidget(self._create_section_title("Claude Code ezen a gépen"))
+        self.claude_status_label = QLabel()
+        self.claude_status_label.setWordWrap(True)
+        self.claude_status_label.setTextFormat(Qt.TextFormat.RichText)
+        layout.addWidget(self.claude_status_label)
+        self.claude_path_label = QLabel()
+        self.claude_path_label.setObjectName("settingsMutedLabel")
+        self.claude_path_label.setWordWrap(True)
+        self.claude_path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.claude_path_label)
+
+        row = QHBoxLayout()
+        self.claude_setup_button = QPushButton()
+        self.claude_setup_button.setObjectName("settingsActionButton")
+        self.claude_setup_button.clicked.connect(lambda: claude_account.run_setup(self))
+        row.addWidget(self.claude_setup_button)
+        self.claude_logout_button = QPushButton("Kijelentkezés")
+        self.claude_logout_button.setObjectName("settingsActionButton")
+        self.claude_logout_button.clicked.connect(lambda: claude_account.logout(self))
+        row.addWidget(self.claude_logout_button)
+        recheck = QPushButton("Újraellenőrzés")
+        recheck.setObjectName("settingsActionButton")
+        recheck.setToolTip("Ha közben a terminálban jelentkeztél be / ki")
+        recheck.clicked.connect(lambda: (claude_account.check(), self._apply_claude_state()))
+        row.addWidget(recheck)
+        row.addStretch(1)
+        layout.addLayout(row)
+
+        layout.addWidget(self._create_section_title("Hogyan működik"))
+        layout.addWidget(
+            self._create_description_label(
+                "A PyStudio Mini nem tárol saját belépést: a gépen lévő Claude Code (<tt>claude</tt> "
+                "parancs) a saját bejelentkezésével fut, a te Claude-előfizetésed keretéből – plusz "
+                "költség nélkül. Egy bejelentkezés kell, és arra épül mindhárom funkció.<br><br>"
+                "<b>Telepítés</b>: a hivatalos telepítő, rendszergazdai jog nélkül "
+                "(<tt>~/.local/bin/claude</tt>).<br>"
+                "<b>Bejelentkezés</b>: megnyílik a böngésző, ott jóváhagyod – ha kódot mutat, az "
+                "ablakba beilleszted.<br>"
+                "<b>Kijelentkezés</b>: csak a Claude Code-ból, ezen a gépen – a claude.ai a "
+                "böngészőben bejelentkezve marad."
             )
         )
 
+    # --- Kódmagyarázat
+
+    def _build_claude_explain(self, page: QWidget, layout: QVBoxLayout) -> None:
+        layout.addWidget(
+            self._create_description_label(
+                "A def / class sorok végén a jelre kattintva jobb oldalt jelenik meg (az Előnézet "
+                "mellett). A gyors súgó rámutatáskor külön: Megjelenés → Szerkesztő.<br>"
+                "<b style='color:#2980B9'>ⓘ</b> kék – helyi leírás a projekt readme.md-jéből, "
+                "<b>fiók nélkül is működik, nem fogy token</b>.<br>"
+                "<b style='color:#F67400'>Ⓒ</b> narancs – Claude magyarázza, a Claude-előfizetésed "
+                "keretéből (bejelentkezés kell)."
+            )
+        )
+        on = QCheckBox("Jelek (ⓘ / Ⓒ) a def / class sorok végén (alapértelmezett: be)")
+        on.setChecked(explain.enabled())
+        on.toggled.connect(lambda v: (explain.set_value("explain/enabled", v), view_prefs.editor_prefs.changed.emit()))
+        layout.addWidget(on)
+
         layout.addWidget(self._create_section_title("A magyarázat forrása"))
-        sources = {key: label for key, (label, _hint) in explain.SOURCES.items()}
-        radios = self._radio_group(
-            page, sources, explain.source(),
+        self.explain_source_radios = self._radios_with_hints(
+            page, layout, explain.SOURCES, explain.source(),
             lambda key: (explain.set_value("explain/source", key), view_prefs.editor_prefs.changed.emit()),
         )
-        for radio, (_label, hint) in zip(radios, explain.SOURCES.values(), strict=True):
-            layout.addWidget(radio)
-            note = self._create_description_label(hint)
-            note.setContentsMargins(26, 0, 0, 4)
-            layout.addWidget(note)
+        self.explain_source_note = self._create_description_label("")
+        layout.addWidget(self.explain_source_note)
         layout.addWidget(
             self._create_description_label(
                 "A readme-ben a leírás így ismerhető fel: címsor a névvel (pl. <tt>### _restore_view</tt>), "
@@ -778,78 +909,126 @@ class SettingsDialog(QDialog):
             )
         )
 
-        layout.addWidget(self._create_section_title("Claude (Claude Code)"))
-        command = explain.claude_command()
-        found = QLabel(
-            f"Claude Code: {command}" if command else
-            "Claude Code: nincs telepítve – a magyarázathoz telepítsd és jelentkezz be (claude)."
-        )
-        found.setObjectName("settingsMutedLabel")
-        found.setWordWrap(True)
-        layout.addWidget(found)
-        on = QCheckBox("Jelek (ⓘ / Ⓒ) a def / class sorok végén (alapértelmezett: be)")
-        on.setChecked(explain.enabled())
-        on.toggled.connect(lambda v: (explain.set_value("explain/enabled", v), view_prefs.editor_prefs.changed.emit()))
-        layout.addWidget(on)
-        confirm = QCheckBox("Kérdezzen, mielőtt Claude-ot hívná (alapértelmezett: be)")
-        confirm.setToolTip("Megjegyzett válasznál nem kérdez – az nem fogy")
-        confirm.setChecked(explain.confirm_claude())
-        confirm.toggled.connect(lambda v: explain.set_value("explain/confirm", v))
-        layout.addWidget(confirm)
+        claude = self._claude_section(layout)
+        claude.addWidget(self._create_section_title("Claude válaszai (Ⓒ)"))
         readme = QCheckBox("Claude a projekt readme.md-jét is megkapja – abból érti, mire való a program")
         readme.setChecked(explain.use_readme())
         readme.toggled.connect(lambda v: explain.set_value("explain/readme", v))
-        layout.addWidget(readme)
-
-        layout.addWidget(self._create_section_title("Mennyire részletes"))
-        levels = {key: label for key, (label, _hint) in explain.DETAIL_LEVELS.items()}
-        radios = self._radio_group(page, levels, explain.detail(),
-                                   lambda key: explain.set_value("explain/detail", key))
-        for radio, (_label, hint) in zip(radios, explain.DETAIL_LEVELS.values(), strict=True):
-            layout.addWidget(radio)
-            note = self._create_description_label(hint)
-            note.setContentsMargins(26, 0, 0, 4)
-            layout.addWidget(note)
-
-        layout.addWidget(self._create_section_title("Modell"))
-        models = {key: label for key, (label, _hint) in explain.MODELS.items()}
-        radios = self._radio_group(page, models, explain.model(),
-                                   lambda key: explain.set_value("explain/model", key))
-        for radio, (_label, hint) in zip(radios, explain.MODELS.values(), strict=True):
-            layout.addWidget(radio)
-            note = self._create_description_label(hint)
-            note.setContentsMargins(26, 0, 0, 4)
-            layout.addWidget(note)
-
-        layout.addWidget(self._create_section_title("Hova mentse a magyarázatokat"))
-        stores = {key: label for key, (label, _hint) in explain.STORE_MODES.items()}
-        radios = self._radio_group(page, stores, explain.store_mode(),
-                                   lambda key: explain.set_value("explain/store", key))
-        for radio, (_label, hint) in zip(radios, explain.STORE_MODES.values(), strict=True):
-            layout.addWidget(radio)
-            note = self._create_description_label(hint)
-            note.setContentsMargins(26, 0, 0, 4)
-            layout.addWidget(note)
-
-        layout.addWidget(self._create_section_title("Költség és adatok"))
-        layout.addWidget(
-            self._create_description_label(
-                "A gépen lévő Claude Code a saját bejelentkezéseddel fut: előfizetésnél annak "
-                "keretéből, plusz költség nélkül. Előfizetés / bejelentkezés nélkül a panel ezt "
-                "jelzi, minden más működik. Claude csak a magyarázandó kódot, a fájl importjait "
-                "és (ha bekapcsoltad) a readme-t kapja meg; eszközt nem használhat – nem olvas, "
-                "nem ír fájlt, nem futtat parancsot. A válaszok megmaradnak: amíg a kód nem "
-                "változik, ugyanarra nem kérdez újra."
-            )
-        )
+        claude.addWidget(readme)
+        claude.addWidget(self._create_section_title("Mennyire részletes"))
+        self._radios_with_hints(page, claude, explain.DETAIL_LEVELS, explain.detail(),
+                                lambda key: explain.set_value("explain/detail", key))
+        claude.addWidget(self._create_section_title("Hova mentse Claude magyarázatait"))
+        self._radios_with_hints(page, claude, explain.STORE_MODES, explain.store_mode(),
+                                lambda key: explain.set_value("explain/store", key))
         clear = QPushButton("Ezen a gépen megjegyzett magyarázatok törlése")
         clear.setToolTip("A projektben (.pystudio/explain/) lévőket nem törli – azokat a fájlkezelőben "
                          "vagy a projektfában törölheted")
         clear.setObjectName("settingsActionButton")
         clear.clicked.connect(lambda: clear.setText(f"Törölve: {explain.clear_cache()} magyarázat"))
-        layout.addWidget(clear, alignment=Qt.AlignmentFlag.AlignLeft)
-        layout.addStretch(1)
-        return page
+        claude.addWidget(clear, alignment=Qt.AlignmentFlag.AlignLeft)
+
+    # --- AI-segédek
+
+    def _build_claude_helpers(self, page: QWidget, layout: QVBoxLayout) -> None:
+        self._claude_banner(layout)
+        layout.addWidget(
+            self._create_description_label(
+                "Célzott, egy kattintásos feladatok: ✨ Commit üzenet, ✨ Ellenőrzés, ✨ Mit jelent? – és "
+                "a Ⓒ kódmagyarázat. Claude ezeknél <b>csak a neki átadott szöveget</b> látja: fájlt "
+                "nem olvas, nem ír, parancsot nem futtat. (A Claude Code panel más: ott a projektben "
+                "dolgozik – lásd a következő fület.)"
+            )
+        )
+        box = self._claude_section(layout)
+        confirm = QCheckBox("Kérdezzen, mielőtt Claude-ot hívná (alapértelmezett: be)")
+        confirm.setToolTip("Megjegyzett válasznál nem kérdez – az nem fogy")
+        confirm.setChecked(explain.confirm_claude())
+        confirm.toggled.connect(lambda v: explain.set_value("explain/confirm", v))
+        box.addWidget(confirm)
+        box.addWidget(self._create_section_title("Modell"))
+        box.addWidget(
+            self._create_description_label(
+                "A Ⓒ magyarázat és a ✨ segédek modellje. A Claude Code panelé külön állítható."
+            )
+        )
+        self._radios_with_hints(page, box, explain.MODELS, explain.model(),
+                                lambda key: explain.set_value("explain/model", key))
+
+    # --- Claude Code panel
+
+    def _build_claude_panel_tab(self, page: QWidget, layout: QVBoxLayout) -> None:
+        self._claude_banner(layout)
+        layout.addWidget(
+            self._create_description_label(
+                "Nézet → Claude Code panel (Ctrl+Alt+C): beszélgetés a jobb szélen. Itt Claude "
+                "<b>a projekt mappájában dolgozik</b>: olvassa a fájlokat, és a mód szerint – "
+                "engedéllyel – szerkeszthet, parancsot futtathat. A Claude Code saját beállításai "
+                "(CLAUDE.md, engedélyek, MCP-k) érvényesek."
+            )
+        )
+        box = self._claude_section(layout)
+        box.addWidget(self._create_section_title("Mód (a panelen a kör alakú ikon)"))
+        modes = {value: (label, hint) for value, label, hint, _glyph in claude_panel.MODES}
+        self._radios_with_hints(page, box, modes, claude_panel.saved_mode(),
+                                lambda key: claude_panel.set_pref("mode", key))
+        box.addWidget(self._create_section_title("Modell (a panelen a négyzetes ikon)"))
+        models = {value: (label, "") for value, label, _glyph in claude_panel.MODELS}
+        self._radios_with_hints(page, box, models, claude_panel.saved_model(),
+                                lambda key: claude_panel.set_pref("model", key))
+
+        box.addWidget(self._create_section_title("Saját utasítás minden beszélgetéshez"))
+        box.addWidget(
+            self._create_description_label(
+                "Claude minden beszélgetés elején megkapja (pl. „Commit és push csak kérésre.”). "
+                "Az új beszélgetéstől érvényes. Ami projektenként más, az a projekt CLAUDE.md-jébe való."
+            )
+        )
+        instructions = QPlainTextEdit()
+        instructions.setPlainText(claude_panel.instructions())
+        instructions.setFixedHeight(80)
+        instructions.textChanged.connect(
+            lambda: claude_panel.set_pref("instructions", instructions.toPlainText())
+        )
+        box.addWidget(instructions)
+
+        box.addWidget(self._create_section_title("Ha Claude egy mentetlen fület módosít"))
+        self._radios_with_hints(page, box, claude_panel.DIRTY_TAB_MODES, claude_panel.dirty_tab_mode(),
+                                lambda key: claude_panel.set_pref("dirty_tab", key))
+
+    def _apply_claude_state(self) -> None:
+        """A fiók állapota szerint: gombok, szürke részek, „jelentkezz be” sávok."""
+        status = claude_account.status()
+        ready = status.ready
+        colour = "#2e7d32" if status.logged_in else "#c62828"
+        self.claude_status_label.setText(f"<b style='color:{colour}'>{status.summary()}</b>")
+        self.claude_path_label.setText(
+            f"Parancs: {status.command}" + (f" – {status.version}" if status.version else "")
+            if status.installed else
+            "A telepítő a hivatalos Claude Code-ot teszi fel, utána rögtön a bejelentkezés jön."
+        )
+        self.claude_setup_button.setText(
+            "Telepítés és bejelentkezés…" if not status.installed
+            else "Újra bejelentkezés…" if status.logged_in else "Bejelentkezés…"
+        )
+        self.claude_logout_button.setVisible(status.logged_in)
+        for widget in self._claude_only:
+            widget.setEnabled(ready)
+        for banner in self._claude_banners:
+            banner.setVisible(not ready)
+        # Forrás: fiók nélkül csak a „Csak a readme.md” választható
+        # (a látszó pötty is a ténylegeset mutatja; a mentett választás nem változik)
+        shown = explain.source() if ready else "readme"
+        for radio, key in zip(self.explain_source_radios, explain.SOURCES, strict=True):
+            radio.setEnabled(ready or key == "readme")
+            radio.blockSignals(True)
+            radio.setChecked(key == shown)
+            radio.blockSignals(False)
+        self.explain_source_note.setVisible(not ready)
+        self.explain_source_note.setText(
+            "Bejelentkezés nélkül csak a readme.md-ből magyaráz (ⓘ). A Claude-os forráshoz "
+            "jelentkezz be a Fiók fülön – a választásod addig is megmarad."
+        )
 
     def _build_run_page(self) -> QWidget:
         page, layout = self._new_page()
