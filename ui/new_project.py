@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, Qt
+from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QCompleter,
@@ -446,7 +446,10 @@ class NewProjectDialog(QDialog):
             process.deleteLater()
             self._busy(None)
             if code == 0:
-                self._finish(target)
+                # Egy körrel később: a QProcess előbb fejezze be a saját finished jelzését.
+                # Ha itt rögtön bezárjuk az ablakot (accept), a deleteLater-rel együtt a
+                # PySide összeomlik (szegmentálási hiba a projekt megnyitása után).
+                QTimer.singleShot(0, lambda: self._finish(target))
             else:
                 self._push_failed(target, output)
 

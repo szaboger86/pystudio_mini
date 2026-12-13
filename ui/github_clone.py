@@ -32,7 +32,7 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, Qt
+from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QCompleter,
@@ -600,7 +600,9 @@ class GitHubCloneDialog(QDialog):
         self._scan_local()
         self._checked -= {k for k in self._checked if k in self._local}
         if not self._errors:
-            self.accept()
+            # Egy körrel később: a git clone QProcess előbb fejezze be a saját finished
+            # jelzését (különben az ablak bezárása + deleteLater szegmentálási hibát okoz)
+            QTimer.singleShot(0, self.accept)
             return
         # Hiba esetén nyitva marad: a sikeresek kikerültek, a hibák láthatók
         self._fill()
