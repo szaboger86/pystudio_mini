@@ -100,6 +100,15 @@ Másik gépen ugyanez az ablak köti össze a meglévő mappát (ha fent már va
 letölt – utána **⇣ Frissítés**).
 Beállítások → Git: használom / csak megtekintés / rejtve.
 
+## Új projekt egyből a GitHubon
+
+**Fájl → Új projekt…** (Ctrl+Alt+N), **Feltöltés GitHubra** kipipálva (+ *privát*): a
+program létrehozza a tárolót a GitHubon (a neve a projektnévből, ékezet és szóköz nélkül,
+pl. *Filmek Adatbázis* → `Filmek-Adatbazis`), elkészíti a helyi projektet, összeköti
+(`git@github.com:…`) és feltölti a main és dev ágat. Utána rögtön megy a **⇅ Szinkronizálás**.
+Ha a név már foglalt, semmi nem készül el. Ha a feltöltés nem sikerül (pl. ezen a gépen még
+nincs SSH-kulcs), a projekt és a tároló megmarad: megnyitás után **⇡ GitHubra tétel…** befejezi.
+
 ## Projekt letöltése a GitHubról
 
 Ha az egyik gépen új projektet kezdtél és feltöltötted (**⇡ GitHubra tétel…**), a másik

@@ -8,6 +8,10 @@ csomagkészítés és célzott AI-segédek.
 
 - **Fájl → Mappa megnyitása** (Ctrl+O): a mappa lesz a projekt. Projektenként egy ablak
   nyílik; több projekt egyszerre is nyitva lehet.
+- **Fájl → Új projekt…** (Ctrl+Alt+N): név és hely (pl. `~/Projects` – a projekt ott saját
+  almappát kap), kezdőfájlok (readme.md, .gitignore, main.py, app_version.py 0.1.0), git-repó
+  main és dev ággal. **Feltöltés GitHubra** pipával a tárolót is létrehozza a GitHubon
+  (böngésző nélkül), összeköti és feltölti – lásd [Git és GitHub](help:git).
 - **Fájl → Fájl megnyitása** (Ctrl+Shift+O): egyetlen fájl, projekt nélkül is.
 - **Fájl → Projekt letöltése a GitHubról…**: a másik gépen elkezdett projekt ide is
   átkerül – lásd [Git és GitHub](help:git).

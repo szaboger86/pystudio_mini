@@ -58,6 +58,8 @@ LOQ) között is ott folytatható a munka, ahol abbahagytad – GitHubon kereszt
   újabb, felmegy; ha mindkét gépen változott, beolvasztja (felülírás nincs)
 - Projekt megnyitásakor csendes ránézés a GitHubra (a gombon ↓ / ↑ jelzés)
 - Szinkronizálás előtt megnézhető, mi jönne le / menne fel (▾ menü → ⓘ ág – commitonként)
+- **Új projekt** (Fájl, Ctrl+Alt+N): név + hely (saját almappa), kezdőfájlok, git main + dev ággal;
+  **Feltöltés GitHubra** pipával a tárolót is létrehozza (böngésző nélkül), összeköti, feltölti
 - **GitHubra tétel** varázsló: SSH-kulcs, belépés, tároló létrehozása (tokennel böngésző nélkül,
   különben böngészőben), feltöltés
 - **Projekt letöltése a GitHubról**: tárolólista (token: Administration – Read and write), több projekt egyszerre,

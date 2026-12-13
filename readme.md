@@ -50,6 +50,7 @@ pystudio_mini/
     ├── git_panel.py           # Git nézet az oldalsávban
     ├── github_setup.py        # GitHubra tétel: SSH-kulcs, belépés, tároló (tokennel / böngészőben), feltöltés
     ├── github_api.py          # GitHub REST: tárolók listája, új tároló (token), helyi klónok
+    ├── new_project.py         # Fájl → Új projekt: mappa, kezdőfájlok, git (main + dev), kérésre GitHub
     ├── github_clone.py        # Fájl → Projekt letöltése a GitHubról (lista → git clone → megnyitás)
     ├── merge_dialog.py        # Kiválogatás egyesével (cherry-pick) – jelölőnégyzetes commitlista
     ├── conflict_bar.py        # Sárga ütközéssáv a szerkesztő fölött (Elfogad / megszakítás)
