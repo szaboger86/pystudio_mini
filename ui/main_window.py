@@ -55,6 +55,7 @@ from ui.branch_delete_dialog import (
 )
 from ui.branch_grid import BranchGrid
 from ui.branch_switch_dialog import BranchSwitchDialog, NewBranchDialog
+from ui.claude_panel import ClaudePanel
 from ui.color_scheme import themed_icon
 from ui.conflict_bar import ConflictBar
 from ui.desktop import open_path, show_in_folder
@@ -320,6 +321,12 @@ class MiniIDE(QMainWindow):
         self.preview_action = view_toggle(
             "Előnézet (Markdown, HTML)", self._set_preview_visible, "Ctrl+Shift+V"
         )
+        self.view_claude_action = view_toggle(
+            "Claude Code panel", self._set_claude_visible, "Ctrl+Alt+C"
+        )
+        self.view_claude_action.setToolTip(
+            "Beszélgetés a Claude Code-dal a jobb oldali panelen (a projekt mappájában dolgozik)"
+        )
 
         # Láthatatlan karakterek: szóközök / tabulátorok módja + gyanús Unicode-karakterek
         self.whitespace_group = QActionGroup(self)
@@ -484,9 +491,21 @@ class MiniIDE(QMainWindow):
         self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.main_splitter.addWidget(self.project_tree)
         self.main_splitter.addWidget(self.right_splitter)
+        # Claude Code panel – a jobb szélen, teljes magasságban (Nézet → Claude Code panel)
+        self.claude_panel = ClaudePanel()
+        self.claude_panel.close_requested.connect(lambda: self.view_claude_action.setChecked(False))
+        self.claude_panel.goto_requested.connect(self._goto_from_ai)
+        self.claude_panel.files_changed.connect(self._reload_changed_files)
+        self.claude_panel.turn_finished.connect(lambda: self.git.refresh())
+        self.claude_panel.terminal_requested.connect(self._run_claude_in_terminal)
+        self.claude_panel.context_provider = self._claude_context
+        self.claude_panel.hide()
+        self.main_splitter.addWidget(self.claude_panel)
         self.main_splitter.setStretchFactor(0, 1)
         self.main_splitter.setStretchFactor(1, 4)
+        self.main_splitter.setStretchFactor(2, 0)
         self.main_splitter.setCollapsible(1, False)
+        self.main_splitter.setCollapsible(2, False)
 
         container = QWidget()
         layout = QVBoxLayout(container)
@@ -558,6 +577,7 @@ class MiniIDE(QMainWindow):
         view_menu.addAction(self.view_panel_action)
         view_menu.addAction(self.view_statusbar_action)
         view_menu.addAction(self.preview_action)
+        view_menu.addAction(self.view_claude_action)
         view_menu.addAction(self.view_minimap_action)
         zoom_menu = self.zoom_menu = view_menu.addMenu("Nagyítás")
         zoom_menu.addAction(self.zoom_in_action)
@@ -690,7 +710,7 @@ class MiniIDE(QMainWindow):
         )),
         ("Nézet", (
             ("Panelek", ("view_tree_action", "view_panel_action", "view_statusbar_action",
-                         "-preview_action", "view_minimap_action")),
+                         "-preview_action", "view_claude_action", "view_minimap_action")),
             ("Nagyítás", ("zoom_in_action", "zoom_out_action", "zoom_reset_action")),
             ("Kódsegítség", ("view_ruff_action", "view_lens_action", "view_hover_action",
                              "view_completion_action", "view_git_gutter_action",
@@ -788,6 +808,7 @@ class MiniIDE(QMainWindow):
             (self.view_lens_action, view_prefs.ERROR_LENS, None),
             (self.view_hover_action, view_prefs.HOVER, None),
             (self.preview_action, view_prefs.PREVIEW, self.preview.setVisible),
+            (self.view_claude_action, view_prefs.CLAUDE_PANEL, self._show_claude_panel),
             (self.view_minimap_action, view_prefs.MINIMAP, None),
             (self.view_git_gutter_action, view_prefs.GIT_GUTTER, None),
             (self.view_completion_action, view_prefs.COMPLETION, None),
@@ -845,6 +866,67 @@ class MiniIDE(QMainWindow):
         shown = self.preview.current_editor()
         if shown is None or self.tabs.indexOf(shown) == -1:
             self.preview.set_editor(None)
+
+    # ---------------------------------------------------------------- Claude Code panel
+
+    CLAUDE_PANEL_WIDTH = 420
+
+    def _set_claude_visible(self, on: bool):
+        view_prefs.set_enabled(view_prefs.CLAUDE_PANEL, on)
+        self._show_claude_panel(on)
+        if on:
+            self.claude_panel.focus_input()
+        elif self.claude_panel.isAncestorOf(QApplication.focusWidget()):
+            editor = self.tabs.currentWidget()
+            if editor is not None:
+                editor.setFocus()
+
+    def _show_claude_panel(self, on: bool):
+        self.claude_panel.set_project(self.project_root)
+        self.claude_panel.setVisible(on)
+        if not on:
+            return
+        sizes = self.main_splitter.sizes()
+        if len(sizes) == 3 and sizes[2] < 200:
+            # Első megnyitás (vagy régi elrendezés): a panel kapjon helyet a szerkesztőtől
+            width = min(self.CLAUDE_PANEL_WIDTH, max(260, sum(sizes) // 3))
+            sizes[1] = max(300, sizes[1] - (width - sizes[2]))
+            sizes[2] = width
+            self.main_splitter.setSizes(sizes)
+
+    def _claude_context(self) -> tuple[str, int, int] | None:
+        """@ Aktív fájl: (projekt-relatív út, első kijelölt sor, utolsó sor) – sor 0: nincs kijelölés."""
+        rel = self._current_rel_file()
+        if rel is None:
+            return None
+        editor = self.tabs.currentWidget()
+        cursor = editor.textCursor()
+        if not cursor.hasSelection():
+            return rel, 0, 0
+        doc = editor.document()
+        first = doc.findBlock(cursor.selectionStart()).blockNumber() + 1
+        end_block = doc.findBlock(cursor.selectionEnd())
+        last = end_block.blockNumber() + 1
+        if end_block.position() == cursor.selectionEnd() and last > first:
+            last -= 1  # a kijelölés a következő sor elején ér véget
+        return rel, first, last
+
+    def _reload_changed_files(self, paths: list):
+        """Claude módosította a fájlt: a nyitott fül újratöltődik (ha nincs benne mentetlen változás)."""
+        for path in paths:
+            target = Path(path)
+            for i in range(self.tabs.count()):
+                editor = self.tabs.widget(i)
+                if not isinstance(editor, CodeEditor) or editor.file_path.resolve() != target:
+                    continue
+                if editor.is_dirty:
+                    self._flash(f"Claude módosította: {target.name} – a fülön mentetlen változás van, nem töltöm újra", 8000)
+                elif editor.reload_from_disk():
+                    self._update_tab_title(editor)
+
+    def _run_claude_in_terminal(self, command: str):
+        self.show_terminal_panel()
+        self.terminal.run_command(command)
 
     def _set_statusbar_visible(self, on: bool):
         self.statusBar().setVisible(on)
@@ -1198,6 +1280,7 @@ class MiniIDE(QMainWindow):
         self._refresh_interpreter_status()
         self.git.set_path(self.project_root)
         self.search_panel.set_root(self.project_root)
+        self.claude_panel.set_project(self.project_root)
         for i in range(self.tabs.count()):
             self._apply_tab_info(i)
         self._restart_terminal_if_running()
@@ -3150,6 +3233,7 @@ class MiniIDE(QMainWindow):
         self._backup_timer.stop()
         self._autosave_timer.stop()
         self.explain_panel.shutdown()
+        self.claude_panel.shutdown()
         for i in range(self.tabs.count()):
             editor = self.tabs.widget(i)
             if isinstance(editor, CodeEditor):

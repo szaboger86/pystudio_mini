@@ -34,6 +34,9 @@ LOQ) között is ott folytatható a munka, ahol abbahagytad – GitHubon kereszt
 - Commit-üzenet javaslat a kipipált változásokból
 - Ellenőrzés commit előtt (aktív fájl vagy a teljes változás) – csak rámutat
 - Hiba / kód magyarázata, mentés a projektbe (`.pystudio/explain`), modellválasztás
+- **Claude Code panel** (Nézet, Ctrl+Alt+C): beszélgetés a jobb szélen, a projektben dolgozik;
+  engedélykérés (különbséggel), @ aktív fájl, módosított fájlok újratöltése, jelzők:
+  kontextus, 5 órás és heti keret
 
 ## Git
 

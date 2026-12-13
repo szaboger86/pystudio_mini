@@ -24,6 +24,7 @@ pystudio_mini/
     ├── legend_dialog.py       # Súgó → Jelek és rövidítések (F1): M/A/D, ↑ ↓, ✔ … magyarázata
     ├── help_topics.py         # Súgó → Témakörök (Shift+F1); tartalom: ui/help/*.md
     ├── ai.py                  # ✨ AI-segédek: commit üzenet, ellenőrzés, Mit jelent? (claude -p)
+    ├── claude_panel.py        # Claude Code panel (jobb szél): beszélgetés, engedélykérés, token-jelző
     ├── find_bar.py            # Ctrl+F / Ctrl+H: keresés és csere a fájlban
     ├── search_panel.py        # Ctrl+Shift+F: keresés és csere a projektben (oldalsáv)
     ├── minimap.py             # Nézet → Minimap (kódtérkép)
@@ -85,7 +86,7 @@ pystudio_mini/
   Shift+F5       Leállítás / Ctrl+C
   Ctrl+,         Beállítások               Ctrl+Shift+C/V Másolás/beillesztés a terminálban
   Ctrl+J         Alsó panel ki/be          Ctrl+Shift+V   Előnézet (Markdown, HTML)
-  Ctrl+Shift+J   Terminál
+  Ctrl+Shift+J   Terminál                  Ctrl+Alt+C     Claude Code panel
 
 
 
