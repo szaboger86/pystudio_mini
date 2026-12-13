@@ -76,6 +76,10 @@ LOQ) között is ott folytatható a munka, ahol abbahagytad – GitHubon kereszt
 ## Súgó
 
 - Súgó → Témakörök (Shift+F1), Jelek és rövidítések (F1)
+- Súgó → **Napló…**: indulás / kilépés, el nem kapott hibák, Qt-figyelmeztetések, a Claude Code
+  indulása / leállása; leállítási jelre (SIGTERM) vészmentés és szabályos kilépés, a küldő
+  kill / pkill parancs naplózásával; natív összeomlásnál faulthandler-nyom. Ha az előző futás nem
+  szabályosan ért véget, induláskor ablak jelzi, mi történt
 
 ## Tervben / ötletek
 
