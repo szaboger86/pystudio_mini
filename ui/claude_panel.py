@@ -64,7 +64,7 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_ID
-from ui import ai, claude_account, explain
+from ui import ai, app_log, claude_account, explain
 from ui.theme import theme_signals
 
 SYSTEM_PROMPT = (
@@ -231,7 +231,9 @@ class ClaudeSession(QObject):
         process.start()
         if not process.waitForStarted(5000):
             self._process = None
+            app_log.log.error("Claude Code nem indult el (%s): %s", cwd, process.errorString())
             return f"A Claude Code nem indult el: {process.errorString()}"
+        app_log.log.info("Claude Code indult (PID %s, mappa: %s)", process.processId(), cwd)
         self.control({"subtype": "initialize"})
         return None
 
@@ -287,10 +289,15 @@ class ClaudeSession(QObject):
         self._read(process)
         self._process = None
         err = bytes(process.readAllStandardError()).decode("utf-8", "replace").strip()
+        if code == 0:
+            app_log.log.info("Claude Code kilépett (kód: 0)")
+        else:
+            app_log.log.warning("Claude Code kilépett (kód: %s)%s", code, f":\n{err[-2000:]}" if err else "")
         self.exited.emit(code, err[-2000:])
 
     def _error(self, process: QProcess) -> None:
         if process is self._process and process.state() == QProcess.ProcessState.NotRunning:
+            app_log.log.error("Claude Code folyamathiba: %s", process.errorString())
             self._process = None
             self.exited.emit(-1, process.errorString())
 

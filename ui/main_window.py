@@ -90,6 +90,7 @@ from ui.interpreter import (
 from ui.invisibles import fix_text
 from ui.legend_dialog import show_legend
 from ui.linter import ruff_command, ruff_fix_and_format
+from ui.log_window import show_log
 from ui.preview import PreviewPanel, preview_kind
 from ui.problems import ProblemsPanel
 from ui.progress_widgets import ClassicProgress, KnightRiderBar
@@ -387,6 +388,12 @@ class MiniIDE(QMainWindow):
         self.legend_action.setToolTip("A programban látható jelek és betűk (M, A, D, ↑, ↓, ✔ …) magyarázata")
         self.legend_action.triggered.connect(lambda: show_legend(self))
 
+        self.log_action = QAction("Napló…", self)
+        self.log_action.setToolTip(
+            "A PyStudio naplója: indulás, kilépés, hibák, összeomlás és leállítási jelek"
+        )
+        self.log_action.triggered.connect(lambda: show_log(self))
+
         self.about_action = QAction("Névjegy", self)
         self.about_action.triggered.connect(lambda: AboutDialog(self).exec())
 
@@ -655,6 +662,7 @@ class MiniIDE(QMainWindow):
         help_menu = menubar.addMenu("Súgó")
         help_menu.addAction(self.help_action)
         help_menu.addAction(self.legend_action)
+        help_menu.addAction(self.log_action)
         help_menu.addSeparator()
         help_menu.addAction(self.about_action)
 
@@ -757,7 +765,7 @@ class MiniIDE(QMainWindow):
             ("Terminál", ("open_terminal_action", "external_terminal_action")),
         )),
         ("Súgó", (
-            ("Súgó", ("help_action", "legend_action", "about_action")),
+            ("Súgó", ("help_action", "legend_action", "log_action", "about_action")),
         )),
     )
 
@@ -3128,6 +3136,21 @@ class MiniIDE(QMainWindow):
             session.save_session(states)
         finally:
             MiniIDE._quitting = False
+
+    @staticmethod
+    def emergency_quit() -> None:
+        """Leállítási jelre (SIGTERM…): kérdezés nélkül, de semmi sem vész el – a nem
+        mentett szöveg vészmentésbe kerül (induláskor visszaállítható), a munkamenet
+        elmentődik, majd a program kilép."""
+        try:
+            session.save_session([window.session_state() for window in _windows])
+            for window in _windows:
+                window._write_backups()
+                window.claude_panel.shutdown()
+                window.explain_panel.shutdown()
+                window.terminal.stop()
+        finally:
+            QApplication.quit()
 
     def _fill_recent_menu(self):
         self.recent_menu.clear()
