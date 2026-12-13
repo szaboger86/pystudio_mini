@@ -5,6 +5,8 @@ from PySide6.QtCore import QCoreApplication, QLibraryInfo, QLocale, Qt, QTransla
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
+from ui import app_log
+from ui.log_window import show_previous_problems
 from ui.main_window import MiniIDE
 from ui.theme import apply_theme
 
@@ -19,6 +21,8 @@ def _install_qt_translation(app: QApplication):
 
 
 def main():
+    # Napló (Súgó → Napló…): indulás/kilépés, kivételek, leállítási jelek, összeomlás
+    app_log.setup()
     # A QtWebEngine (Markdown/HTML előnézet) igényli, hogy ez az alkalmazás előtt legyen beállítva
     QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
@@ -33,6 +37,8 @@ def main():
         )
     )
     _install_qt_translation(app)
+    # SIGTERM / SIGHUP / SIGINT: naplózás + vészmentés + szabályos kilépés
+    app_log.install_qt(app, lambda _name: MiniIDE.emergency_quit())
     apply_theme(app)
 
     window = MiniIDE()
@@ -49,7 +55,11 @@ def main():
     window.show()
     # Összeomlás után: a nem mentett szövegek visszaállítása (ui/local_history.py)
     MiniIDE.offer_recovery(window)
-    sys.exit(app.exec())
+    # Ha az előző futás összeomlott / kilőtték: mi történt (részletek a naplóban)
+    show_previous_problems(window)
+    code = app.exec()
+    app_log.mark_exit(code)
+    sys.exit(code)
 
 
 if __name__ == "__main__":

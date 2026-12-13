@@ -22,8 +22,10 @@ pystudio_mini/
     ├── icons.py               # Saját SVG-ikonok – csak tartalék, ha nincs rendszer-ikontéma
     ├── about_dialog.py        # Névjegy (verzió, csatorna, futtatókörnyezet)
     ├── legend_dialog.py       # Súgó → Jelek és rövidítések (F1): M/A/D, ↑ ↓, ✔ … magyarázata
+    ├── log_window.py          # Súgó → Napló…: a napló élőben; induláskor jelzés, ha az előző futás nem szabályosan ért véget
     ├── help_topics.py         # Súgó → Témakörök (Shift+F1); tartalom: ui/help/*.md
     ├── claude_account.py      # Claude-fiók: állapot (claude auth status), telepítés, bejelentkező ablak
+    ├── claude_mcp.py          # MCP-szerverek állapota (claude mcp list), Node.js telepítése (pkexec apt)
     ├── ai.py                  # ✨ AI-segédek: commit üzenet, ellenőrzés, Mit jelent? (claude -p)
     ├── claude_panel.py        # Claude Code panel (jobb szél): beszélgetés, engedélykérés, token-jelző
     ├── find_bar.py            # Ctrl+F / Ctrl+H: keresés és csere a fájlban
@@ -60,6 +62,7 @@ pystudio_mini/
     ├── ribbon.py              # Szalag (ribbon) eszköztár – hófehér, Office-szerű (styles/ribbon.qss)
     ├── git_gutter.py          # Git-jelzés a sorszámoknál (új / módosított / törölt sor a HEAD-hez képest)
     ├── line_endings.py        # Sorvég (LF / CRLF) felismerése és megőrzése mentéskor
+    ├── app_log.py             # Napló (~/.local/share/PyStudioMini/logs): indulás/kilépés, kivételek, Qt-üzenetek, SIGTERM, faulthandler
     ├── local_history.py       # Helyi előzmények, automatikus mentés, vészmentés (összeomlás)
     ├── history_dialog.py      # Helyi előzmények ablak (összehasonlítás, visszaállítás)
     ├── invisibles.py          # Láthatatlan / álcázott karakterek felismerése és javítása

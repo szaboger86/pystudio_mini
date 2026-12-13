@@ -7,7 +7,7 @@ Alkalmazásbeállítások (QSettings) és a Beállítások ablak.
 Felépítés (a Pénzügyi Napló Beállítások ablakának mintájára):
 - Bal oldalon kategóriagombok (Általános, Megjelenés, Mentés, Claude, Futtatás, Git).
 - A Megjelenés oldal fülekre oszlik: Általános / Színek / Szerkesztő / Git nézet.
-- A Claude oldal fülei: Fiók / Kódmagyarázat / AI-segédek / Claude Code panel.
+- A Claude oldal fülei: Fiók / Kódmagyarázat / AI-segédek / Claude Code panel / MCP-szerverek.
 - Jobb oldalon QStackedWidget mutatja az aktuális beállítási oldalt:
   oldalcím, rövid leírás, szakaszcímek.
 - A változások azonnal érvényesek; az ablak alján csak „Bezárás” gomb van.
@@ -15,6 +15,7 @@ Felépítés (a Pénzügyi Napló Beállítások ablakának mintájára):
   settingsSectionTitle, ...) alapján a ui/styles/*.qss fájlok stílusozzák.
 """
 
+import html
 from collections.abc import Callable
 
 from PySide6.QtCore import QSettings, Qt
@@ -41,6 +42,7 @@ from PySide6.QtWidgets import (
 from app_version import APP_ID
 from ui import (
     claude_account,
+    claude_mcp,
     claude_panel,
     explain,
     fonts,
@@ -759,7 +761,7 @@ class SettingsDialog(QDialog):
     # ------------------------------------------------------------ Claude
 
     def _build_claude_page(self) -> QWidget:
-        """Claude: Fiók / Kódmagyarázat / AI-segédek / Claude Code panel. Ami fiók nélkül nem
+        """Claude: Fiók / Kódmagyarázat / AI-segédek / Claude Code panel / MCP-szerverek. Ami fiók nélkül nem
         működik, az bejelentkezésig szürke (claude_account.ready())."""
         page, layout = self._new_page()
         layout.addWidget(self._create_page_title("Claude"))
@@ -779,6 +781,7 @@ class SettingsDialog(QDialog):
             ("Kódmagyarázat", self._build_claude_explain),
             ("AI-segédek", self._build_claude_helpers),
             ("Claude Code panel", self._build_claude_panel_tab),
+            ("MCP-szerverek", self._build_claude_mcp_tab),
         ):
             tab, tab_layout = self._new_page()
             tab_layout.setContentsMargins(4, 10, 4, 0)
@@ -786,6 +789,9 @@ class SettingsDialog(QDialog):
             tab_layout.addStretch(1)
             self.claude_tabs.addTab(self._scrollable(tab), title)
         layout.addWidget(self.claude_tabs, 1)
+        # Az MCP-ellenőrzés minden szervert elindít – csak a fül első megnyitásakor fut
+        self._mcp_tab_index = self.claude_tabs.count() - 1
+        self.claude_tabs.currentChanged.connect(self._claude_tab_changed)
         claude_account.signals.changed.connect(self._apply_claude_state)
         claude_account.check()
         self._apply_claude_state()
@@ -995,6 +1001,103 @@ class SettingsDialog(QDialog):
         box.addWidget(self._create_section_title("Ha Claude egy mentetlen fület módosít"))
         self._radios_with_hints(page, box, claude_panel.DIRTY_TAB_MODES, claude_panel.dirty_tab_mode(),
                                 lambda key: claude_panel.set_pref("dirty_tab", key))
+
+    # --- MCP-szerverek
+
+    def _build_claude_mcp_tab(self, _page: QWidget, layout: QVBoxLayout) -> None:
+        layout.addWidget(
+            self._create_description_label(
+                "A Claude Code-hoz kötött MCP-szerverek (pluginok, claude.ai-összekötők, saját "
+                "szerverek) – ezek adnak Claude-nak plusz eszközöket a Claude Code panelen és a "
+                "Claude desktop appban. Sokuk <tt>npx</tt>-szel indul, ehhez Node.js kell."
+            )
+        )
+        layout.addWidget(self._create_section_title("Node.js (npx)"))
+        self.node_status_label = QLabel()
+        self.node_status_label.setTextFormat(Qt.TextFormat.RichText)
+        self.node_status_label.setWordWrap(True)
+        layout.addWidget(self.node_status_label)
+        self.node_install_button = QPushButton("Node.js telepítése…")
+        self.node_install_button.setObjectName("settingsActionButton")
+        self.node_install_button.setToolTip("sudo apt install nodejs npm – grafikus jelszókéréssel")
+        self.node_install_button.clicked.connect(self._install_node)
+        layout.addWidget(self.node_install_button, alignment=Qt.AlignmentFlag.AlignLeft)
+
+        layout.addWidget(self._create_section_title("Szerverek"))
+        self.mcp_list_label = QLabel()
+        self.mcp_list_label.setTextFormat(Qt.TextFormat.RichText)
+        self.mcp_list_label.setWordWrap(True)
+        self.mcp_list_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.mcp_list_label)
+        self.mcp_check_button = QPushButton("Ellenőrzés")
+        self.mcp_check_button.setObjectName("settingsActionButton")
+        self.mcp_check_button.setToolTip("claude mcp list – minden szervert elindít egy pillanatra")
+        self.mcp_check_button.clicked.connect(self._start_mcp_check)
+        layout.addWidget(self.mcp_check_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(
+            self._create_description_label(
+                "Javítás után a szerverek a Claude Code <b>következő indulásakor</b> csatlakoznak: "
+                "a panelen új beszélgetés, a Claude desktop appot indítsd újra."
+            )
+        )
+        self._mcp_checked = False
+        self._mcp_checker = claude_mcp.Checker(self)
+        self._mcp_checker.finished.connect(self._mcp_check_finished)
+        self._mcp_servers: list[claude_mcp.Server] = []
+        self.mcp_list_label.setText("<i>A fül megnyitásakor ellenőrzöm.</i>")
+        self._apply_node_state()
+
+    def _claude_tab_changed(self, index: int) -> None:
+        if index == self._mcp_tab_index and not self._mcp_checked:
+            self._start_mcp_check()
+
+    def _apply_node_state(self) -> None:
+        version = claude_mcp.node_status()
+        if version:
+            self.node_status_label.setText(f"<b style='color:#2e7d32'>✓ Node.js {version} – az npx elérhető.</b>")
+        else:
+            npx_servers = [s.display_name for s in self._mcp_servers if s.needs_npx and not s.ok]
+            extra = f" Emiatt nem indul: {', '.join(npx_servers)}." if npx_servers else ""
+            self.node_status_label.setText(
+                f"<b style='color:#c62828'>Nincs Node.js – az npx-szel induló szerverek nem csatlakoznak.</b>{extra}"
+            )
+        self.node_install_button.setVisible(version is None)
+
+    def _install_node(self) -> None:
+        if claude_mcp.install_node(self):
+            self._apply_node_state()
+            self._start_mcp_check()
+
+    def _start_mcp_check(self) -> None:
+        if self._mcp_checker.running():
+            return
+        self._mcp_checked = True
+        self.mcp_check_button.setEnabled(False)
+        self.mcp_list_label.setText("<i>Ellenőrzés folyamatban… (pár másodperc)</i>")
+        self._mcp_checker.start()
+
+    def _mcp_check_finished(self, servers: list, error: str) -> None:
+        self.mcp_check_button.setEnabled(True)
+        self._mcp_servers = servers
+        if error:
+            self.mcp_list_label.setText(f"<span style='color:#c62828'>{html.escape(error)}</span>")
+        elif not servers:
+            self.mcp_list_label.setText("Nincs beállított MCP-szerver.")
+        else:
+            rows = []
+            for server in servers:
+                mark = "<b style='color:#2e7d32'>✔</b>" if server.ok else "<b style='color:#c62828'>✘</b>"
+                rows.append(
+                    f"{mark} <b>{html.escape(server.display_name)}</b> – {html.escape(server.state.lstrip('✔✗✘ '))}"
+                    f"<br><span style='color:gray'><tt>{html.escape(server.target)}</tt></span>"
+                )
+            self.mcp_list_label.setText("<br>".join(rows))
+        self._apply_node_state()
+
+    def done(self, result: int) -> None:
+        if hasattr(self, "_mcp_checker"):
+            self._mcp_checker.stop()
+        super().done(result)
 
     def _apply_claude_state(self) -> None:
         """A fiók állapota szerint: gombok, szürke részek, „jelentkezz be” sávok."""
