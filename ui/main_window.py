@@ -38,6 +38,8 @@ from PySide6.QtWidgets import (
 from app_version import APP_NAME
 from ui import (
     ai,
+    claude_account,
+    claude_panel,
     explain,
     fonts,
     git_ops,
@@ -55,6 +57,7 @@ from ui.branch_delete_dialog import (
 )
 from ui.branch_grid import BranchGrid
 from ui.branch_switch_dialog import BranchSwitchDialog, NewBranchDialog
+from ui.claude_panel import ClaudePanel
 from ui.color_scheme import themed_icon
 from ui.conflict_bar import ConflictBar
 from ui.desktop import open_path, show_in_folder
@@ -320,6 +323,12 @@ class MiniIDE(QMainWindow):
         self.preview_action = view_toggle(
             "Előnézet (Markdown, HTML)", self._set_preview_visible, "Ctrl+Shift+V"
         )
+        self.view_claude_action = view_toggle(
+            "Claude Code panel", self._set_claude_visible, "Ctrl+Alt+C"
+        )
+        self.view_claude_action.setToolTip(
+            "Beszélgetés a Claude Code-dal a jobb oldali panelen (a projekt mappájában dolgozik)"
+        )
 
         # Láthatatlan karakterek: szóközök / tabulátorok módja + gyanús Unicode-karakterek
         self.whitespace_group = QActionGroup(self)
@@ -484,9 +493,29 @@ class MiniIDE(QMainWindow):
         self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.main_splitter.addWidget(self.project_tree)
         self.main_splitter.addWidget(self.right_splitter)
-        self.main_splitter.setStretchFactor(0, 1)
-        self.main_splitter.setStretchFactor(1, 4)
+        # Git / Keresés nézetnél a fa annyira szélesedik, amennyi kell; vissza a Mappanézetre:
+        # az előző (keskenyebb) szélesség jön vissza
+        self._tree_width_before: int | None = None
+        self.project_tree.views.currentChanged.connect(self._on_tree_view_changed)
+        # Claude Code panel – a jobb szélen, teljes magasságban (Nézet → Claude Code panel)
+        self.claude_panel = ClaudePanel()
+        self.claude_panel.close_requested.connect(lambda: self.view_claude_action.setChecked(False))
+        self.claude_panel.goto_requested.connect(self._goto_from_ai)
+        self.claude_panel.files_changed.connect(self._reload_changed_files)
+        self.claude_panel.turn_finished.connect(lambda: self.git.refresh())
+        self.claude_panel.terminal_requested.connect(self._run_claude_in_terminal)
+        self.claude_panel.context_provider = self._claude_context
+        self.claude_panel.hide()
+        self.main_splitter.addWidget(self.claude_panel)
+        # Be- / kijelentkezéskor a def-sorok jelei (Ⓒ) azonnal kövessék
+        claude_account.signals.changed.connect(view_prefs.editor_prefs.changed.emit)
+        # Az ablak átméretezésekor csak a szerkesztő nő / zsugorodik; a projektfa és a
+        # Claude panel megtartja a szélességét
+        self.main_splitter.setStretchFactor(0, 0)
+        self.main_splitter.setStretchFactor(1, 1)
+        self.main_splitter.setStretchFactor(2, 0)
         self.main_splitter.setCollapsible(1, False)
+        self.main_splitter.setCollapsible(2, False)
 
         container = QWidget()
         layout = QVBoxLayout(container)
@@ -496,7 +525,10 @@ class MiniIDE(QMainWindow):
 
     # Alapméretek: szerkesztő ~72%, alsó panel ~28%; fa ~22%
     DEFAULT_RIGHT_SIZES = (560, 220)
-    DEFAULT_MAIN_SIZES = (260, 940)
+    DEFAULT_MAIN_SIZES = (240, 960, 0)  # projektfa, szerkesztő, Claude panel (rejtve)
+    # A fő elrendezés változata: ha a mentett ennél régebbi, egyszer az alapméretek jönnek
+    # (2: keskeny projektfa, Claude panel a jobb szélen – a korábbi mentés elcsúszott arányai helyett)
+    LAYOUT_VERSION = 2
 
     def _restore_layout(self, first_window: bool):
         settings = _settings()
@@ -504,6 +536,9 @@ class MiniIDE(QMainWindow):
         if first_window and geometry is not None:
             self.restoreGeometry(geometry)
         main_state = settings.value("layout/main_splitter")
+        if int(settings.value("layout/version", 1) or 1) < self.LAYOUT_VERSION:
+            main_state = None
+            settings.setValue("layout/version", self.LAYOUT_VERSION)
         right_state = settings.value("layout/right_splitter")
         if main_state is None or not self.main_splitter.restoreState(main_state):
             self.main_splitter.setSizes(list(self.DEFAULT_MAIN_SIZES))
@@ -519,7 +554,15 @@ class MiniIDE(QMainWindow):
     def _save_layout(self):
         settings = _settings()
         settings.setValue("layout/geometry", self.saveGeometry())
-        settings.setValue("layout/main_splitter", self.main_splitter.saveState())
+        state = self.main_splitter.saveState()
+        if self._tree_width_before is not None:
+            # Git / Keresés nézetben zártuk be: a fa a Mappanézet szélességével induljon
+            sizes = self.main_splitter.sizes()
+            self.main_splitter.setSizes([self._tree_width_before, sizes[1] + sizes[0] - self._tree_width_before, *sizes[2:]])
+            state = self.main_splitter.saveState()
+            self.main_splitter.setSizes(sizes)
+        settings.setValue("layout/main_splitter", state)
+        self._remember_claude_width()
         settings.setValue("layout/right_splitter", self.right_splitter.saveState())
         settings.setValue("layout/bottom_tab", self.bottom_tabs.currentIndex())
         settings.setValue("layout/editor_splitter", self.editor_splitter.saveState())
@@ -558,6 +601,7 @@ class MiniIDE(QMainWindow):
         view_menu.addAction(self.view_panel_action)
         view_menu.addAction(self.view_statusbar_action)
         view_menu.addAction(self.preview_action)
+        view_menu.addAction(self.view_claude_action)
         view_menu.addAction(self.view_minimap_action)
         zoom_menu = self.zoom_menu = view_menu.addMenu("Nagyítás")
         zoom_menu.addAction(self.zoom_in_action)
@@ -690,7 +734,7 @@ class MiniIDE(QMainWindow):
         )),
         ("Nézet", (
             ("Panelek", ("view_tree_action", "view_panel_action", "view_statusbar_action",
-                         "-preview_action", "view_minimap_action")),
+                         "-preview_action", "view_claude_action", "view_minimap_action")),
             ("Nagyítás", ("zoom_in_action", "zoom_out_action", "zoom_reset_action")),
             ("Kódsegítség", ("view_ruff_action", "view_lens_action", "view_hover_action",
                              "view_completion_action", "view_git_gutter_action",
@@ -788,6 +832,7 @@ class MiniIDE(QMainWindow):
             (self.view_lens_action, view_prefs.ERROR_LENS, None),
             (self.view_hover_action, view_prefs.HOVER, None),
             (self.preview_action, view_prefs.PREVIEW, self.preview.setVisible),
+            (self.view_claude_action, view_prefs.CLAUDE_PANEL, self._show_claude_panel),
             (self.view_minimap_action, view_prefs.MINIMAP, None),
             (self.view_git_gutter_action, view_prefs.GIT_GUTTER, None),
             (self.view_completion_action, view_prefs.COMPLETION, None),
@@ -845,6 +890,121 @@ class MiniIDE(QMainWindow):
         shown = self.preview.current_editor()
         if shown is None or self.tabs.indexOf(shown) == -1:
             self.preview.set_editor(None)
+
+    # ---------------------------------------------------------------- Claude Code panel
+
+    CLAUDE_PANEL_WIDTH = 420
+
+    def _set_claude_visible(self, on: bool):
+        view_prefs.set_enabled(view_prefs.CLAUDE_PANEL, on)
+        self._show_claude_panel(on)
+        if on:
+            self.claude_panel.focus_input()
+        elif self.claude_panel.isAncestorOf(QApplication.focusWidget()):
+            editor = self.tabs.currentWidget()
+            if editor is not None:
+                editor.setFocus()
+
+    def _show_claude_panel(self, on: bool):
+        self.claude_panel.set_project(self.project_root)
+        was_visible = self.claude_panel.isVisible()
+        if not on and was_visible:
+            self._remember_claude_width()
+        self.claude_panel.setVisible(on)
+        if not on or was_visible:
+            return
+        if self.isVisible():
+            self._fit_claude_panel()
+        else:
+            # Induláskor az ablak még nem kapta meg a végleges méretét – utána számolunk
+            QTimer.singleShot(0, self._fit_claude_panel)
+
+    def _on_tree_view_changed(self, index: int):
+        # Egy körrel később: addigra a fa minimuma is az új nézethez igazodik (különben
+        # a splitter a régi, szélesebb minimumot tartaná)
+        QTimer.singleShot(0, lambda: self._apply_tree_width(index))
+
+    def _apply_tree_width(self, index: int):
+        sizes = self.main_splitter.sizes()
+        if len(sizes) < 2 or not self.project_tree.isVisible():
+            return
+        need = self.project_tree.needed_width()
+        if sizes[0] < need:
+            if self._tree_width_before is None:
+                self._tree_width_before = sizes[0]
+            target = need
+        elif index == 0 and self._tree_width_before is not None:
+            target = max(need, self._tree_width_before)
+            self._tree_width_before = None
+        else:
+            return
+        sizes[1] = max(300, sizes[1] - (target - sizes[0]))
+        sizes[0] = target
+        self.main_splitter.setSizes(sizes)
+
+    def _remember_claude_width(self):
+        sizes = self.main_splitter.sizes()
+        if len(sizes) == 3 and sizes[2] > 0 and self.claude_panel.isVisible():
+            _settings().setValue("layout/claude_width", sizes[2])
+
+    def _fit_claude_panel(self):
+        """Megjelenéskor a panel a legutóbbi (vagy az alap-) szélességét kapja, a szerkesztőtől."""
+        sizes = self.main_splitter.sizes()
+        if not self.claude_panel.isVisible() or len(sizes) != 3:
+            return
+        try:
+            width = int(_settings().value("layout/claude_width", self.CLAUDE_PANEL_WIDTH))
+        except (TypeError, ValueError):
+            width = self.CLAUDE_PANEL_WIDTH
+        width = max(self.claude_panel.minimumSizeHint().width(), min(width, sum(sizes) // 2))
+        sizes[1] = max(300, sizes[1] - (width - sizes[2]))
+        sizes[2] = width
+        self.main_splitter.setSizes(sizes)
+
+    def _claude_context(self) -> tuple[str, int, int] | None:
+        """@ Aktív fájl: (projekt-relatív út, első kijelölt sor, utolsó sor) – sor 0: nincs kijelölés."""
+        rel = self._current_rel_file()
+        if rel is None:
+            return None
+        editor = self.tabs.currentWidget()
+        cursor = editor.textCursor()
+        if not cursor.hasSelection():
+            return rel, 0, 0
+        doc = editor.document()
+        first = doc.findBlock(cursor.selectionStart()).blockNumber() + 1
+        end_block = doc.findBlock(cursor.selectionEnd())
+        last = end_block.blockNumber() + 1
+        if end_block.position() == cursor.selectionEnd() and last > first:
+            last -= 1  # a kijelölés a következő sor elején ér véget
+        return rel, first, last
+
+    def _reload_changed_files(self, paths: list):
+        """Claude módosította a fájlt: a nyitott fül újratöltődik (ha nincs benne mentetlen változás)."""
+        for path in paths:
+            target = Path(path)
+            for i in range(self.tabs.count()):
+                editor = self.tabs.widget(i)
+                if not isinstance(editor, CodeEditor) or editor.file_path.resolve() != target:
+                    continue
+                if editor.is_dirty:
+                    if claude_panel.dirty_tab_mode() != "ask" or QMessageBox.question(
+                        self,
+                        "Claude módosította a fájlt",
+                        f"Claude módosította: {target.name}\n\nA fülön mentetlen változás van. "
+                        "Újratöltsem Claude változatával? (A mostani szöveg a helyi előzményekbe kerül.)",
+                    ) != QMessageBox.StandardButton.Yes:
+                        self._flash(
+                            f"Claude módosította: {target.name} – a fülön mentetlen változás van, nem töltöm újra",
+                            8000,
+                        )
+                        continue
+                    local_history.record(editor.file_path, editor.toPlainText(), "Claude módosítása előtt")
+                if editor.reload_from_disk():
+                    self._update_tab_title(editor)
+
+    def _run_claude_in_terminal(self, command: str):
+        self.show_terminal_panel()
+        self.terminal.run_command(command)
 
     def _set_statusbar_visible(self, on: bool):
         self.statusBar().setVisible(on)
@@ -1198,6 +1358,7 @@ class MiniIDE(QMainWindow):
         self._refresh_interpreter_status()
         self.git.set_path(self.project_root)
         self.search_panel.set_root(self.project_root)
+        self.claude_panel.set_project(self.project_root)
         for i in range(self.tabs.count()):
             self._apply_tab_info(i)
         self._restart_terminal_if_running()
@@ -2853,8 +3014,11 @@ class MiniIDE(QMainWindow):
         for key in ("layout/main_splitter", "layout/right_splitter"):
             settings.remove(key)
         for window in _windows:
-            window.main_splitter.setSizes(list(window.DEFAULT_MAIN_SIZES))
+            sizes = list(window.DEFAULT_MAIN_SIZES)
+            sizes[1] = max(300, sum(window.main_splitter.sizes()) - sizes[0])
+            window.main_splitter.setSizes(sizes)
             window.right_splitter.setSizes(list(window.DEFAULT_RIGHT_SIZES))
+            window._fit_claude_panel()
         if _windows:
             _windows[0]._flash("Panelméretek visszaállítva")
 
@@ -3150,6 +3314,7 @@ class MiniIDE(QMainWindow):
         self._backup_timer.stop()
         self._autosave_timer.stop()
         self.explain_panel.shutdown()
+        self.claude_panel.shutdown()
         for i in range(self.tabs.count()):
             editor = self.tabs.widget(i)
             if isinstance(editor, CodeEditor):

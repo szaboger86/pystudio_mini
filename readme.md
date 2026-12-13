@@ -23,7 +23,9 @@ pystudio_mini/
     ├── about_dialog.py        # Névjegy (verzió, csatorna, futtatókörnyezet)
     ├── legend_dialog.py       # Súgó → Jelek és rövidítések (F1): M/A/D, ↑ ↓, ✔ … magyarázata
     ├── help_topics.py         # Súgó → Témakörök (Shift+F1); tartalom: ui/help/*.md
+    ├── claude_account.py      # Claude-fiók: állapot (claude auth status), telepítés, bejelentkező ablak
     ├── ai.py                  # ✨ AI-segédek: commit üzenet, ellenőrzés, Mit jelent? (claude -p)
+    ├── claude_panel.py        # Claude Code panel (jobb szél): beszélgetés, engedélykérés, token-jelző
     ├── find_bar.py            # Ctrl+F / Ctrl+H: keresés és csere a fájlban
     ├── search_panel.py        # Ctrl+Shift+F: keresés és csere a projektben (oldalsáv)
     ├── minimap.py             # Nézet → Minimap (kódtérkép)
@@ -85,7 +87,7 @@ pystudio_mini/
   Shift+F5       Leállítás / Ctrl+C
   Ctrl+,         Beállítások               Ctrl+Shift+C/V Másolás/beillesztés a terminálban
   Ctrl+J         Alsó panel ki/be          Ctrl+Shift+V   Előnézet (Markdown, HTML)
-  Ctrl+Shift+J   Terminál
+  Ctrl+Shift+J   Terminál                  Ctrl+Alt+C     Claude Code panel
 
 
 
@@ -177,7 +179,7 @@ függvény – kattintásra jobb oldalt megjelenik, Claude és tokenfogyasztás 
 leírás, ott narancs **Ⓒ** jel van: azt Claude magyarázná el (az előfizetés keretéből, előtte rákérdez).
 A Claude-magyarázatok a projektbe kerülnek: `.pystudio/explain/<fájl>/<Osztály.függvény>.md`
 (commitolható – a többi gépen sem kell újra kérdezni). Ha a kód azóta változott, a régi
-magyarázat „⚠ elavult” jelzéssel látszik; Újra = friss. Beállítások → Kódmagyarázat → Tárolás.
+magyarázat „⚠ elavult” jelzéssel látszik; Újra = friss. Beállítások → Claude → Kódmagyarázat → Hova mentse.
 
 
 ## main.py – indítás
@@ -442,7 +444,7 @@ azok a bekezdések, amelyekben a név kódként szerepel.
 
 ### mark_kind
 Melyik jel kerüljön a `def` sor végére: „readme” (ⓘ), „claude” (Ⓒ), vagy egyik sem – a
-Beállítások → Kódmagyarázat → A magyarázat forrása szerint.
+Beállítások → Claude → Kódmagyarázat → A magyarázat forrása szerint.
 
 
 ## ui/hover.py – súgó rámutatáskor
