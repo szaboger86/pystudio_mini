@@ -58,8 +58,9 @@ LOQ) között is ott folytatható a munka, ahol abbahagytad – GitHubon kereszt
   újabb, felmegy; ha mindkét gépen változott, beolvasztja (felülírás nincs)
 - Projekt megnyitásakor csendes ránézés a GitHubra (a gombon ↓ / ↑ jelzés)
 - Szinkronizálás előtt megnézhető, mi jönne le / menne fel (▾ menü → ⓘ ág – commitonként)
-- **GitHubra tétel** varázsló: SSH-kulcs, belépés, tároló létrehozása (böngészőben), feltöltés
-- **Projekt letöltése a GitHubról**: tárolólista (csak olvasó token), több projekt egyszerre,
+- **GitHubra tétel** varázsló: SSH-kulcs, belépés, tároló létrehozása (tokennel böngésző nélkül,
+  különben böngészőben), feltöltés
+- **Projekt letöltése a GitHubról**: tárolólista (token: Administration – Read and write), több projekt egyszerre,
   célmappa, megnyitás letöltés után; össze nem kötött helyi példány összekötése
 - GitHub-folyamatjelző az állapotsoron (csík vagy Knight Rider fénycsík)
 

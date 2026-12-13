@@ -48,8 +48,8 @@ pystudio_mini/
     ├── git.py                 # Git állapot + helyi ágak (csak helyi műveletek, nincs push)
     ├── git_ops.py             # Commit, pillanatkép, áthozás (merge / cherry-pick), stash, visszaállás
     ├── git_panel.py           # Git nézet az oldalsávban
-    ├── github_setup.py        # GitHubra tétel: SSH-kulcs, belépés, tároló (böngészőben), feltöltés
-    ├── github_api.py          # GitHub REST: a saját tárolók listája (csak olvasó token), helyi klónok
+    ├── github_setup.py        # GitHubra tétel: SSH-kulcs, belépés, tároló (tokennel / böngészőben), feltöltés
+    ├── github_api.py          # GitHub REST: tárolók listája, új tároló (token), helyi klónok
     ├── github_clone.py        # Fájl → Projekt letöltése a GitHubról (lista → git clone → megnyitás)
     ├── merge_dialog.py        # Kiválogatás egyesével (cherry-pick) – jelölőnégyzetes commitlista
     ├── conflict_bar.py        # Sárga ütközéssáv a szerkesztő fölött (Elfogad / megszakítás)
@@ -144,11 +144,12 @@ jobb oszlopában a távoli ágak, fejlécében ⇣ Letöltés. Feltöltés előt
 használom / nem használom (szürke gombok) / rejtve. Bejelentkezés SSH-kulccsal (git@github.com:…).
 Ha még nincs távoli tároló: ⇡ GitHubra tétel… (https-címnél: 🔑 SSH-ra állítás…) – lépésenkénti
 ablak (ui/github_setup.py): SSH-kulcs (ha nincs, létrehozza), GitHub-belépés ellenőrzése (ha nem
-enged be: kulcs másolása + a GitHub kulcsoldala), tároló létrehozása a kitöltött github.com/new
-oldalon (a program figyeli, mikor jött létre), majd a cím beállítása és a kipipált ágak feltöltése.
-Token / jelszó nem kell. Belépési hibánál a hibaablakból is megnyitható.
+enged be: kulcs másolása + a GitHub kulcsoldala), tároló létrehozása (van token: POST /user/repos;
+nincs: a kitöltött github.com/new oldalon, a program figyeli, mikor jött létre), majd a cím
+beállítása és a kipipált ágak feltöltése. Jelszó nem kell. Belépési hibánál a hibaablakból is megnyitható.
 Fájl → Projekt letöltése a GitHubról… (ui/github_clone.py): a GitHubon lévő tárolók listája
-(GET /user/repos egy csak olvasó, fine-grained tokennel – ui/github_api.py; a token
+(GET /user/repos egy fine-grained tokennel – Administration: Read and write, hogy új tárolót is
+létrehozhasson; ui/github_api.py; a token
 ~/.config/PyStudioMini/github_token, 0600), alapból csak ami a gépen még nincs (a meglévőket a
 projektmappák és szülőik almappáinak git remote-jaiból ismeri fel, máshogy elnevezett mappánál
 is). Kiválasztás → git clone --progress az SSH-címről a megszokott projektmappába (a
@@ -374,9 +375,10 @@ a tároló létrejöttekor a tálcán jelez és előre hozza az ablakot. Négy e
    (meglévőt soha nem ír felül).
 2. Belépés: `ssh -T git@github.com` – a „Hi <név>!” válaszból a felhasználónév. Ha nem enged be:
    a nyilvános kulcs szövege, Kulcs másolása, GitHub kulcsoldal ↗, Újra ellenőrzés.
-3. Tároló: `git ls-remote` – nincs / üres / van tartalom. Ha nincs: a kitöltött
-   `github.com/new?name=…&visibility=private` oldal nyílik a böngészőben, a program 4 mp-enként
-   ránéz (legfeljebb ~5 percig).
+3. Tároló: `git ls-remote` – nincs / üres / van tartalom. Ha nincs és van token: a program
+   létrehozza (`POST /user/repos`, csak a token gazdája alá – szervezetnél a böngésző). Különben
+   (vagy „Inkább böngészőben ↗”): a kitöltött `github.com/new?name=…&visibility=private` oldal
+   nyílik a böngészőben, a program 4 mp-enként ránéz (legfeljebb ~5 percig).
 4. `git remote add` / `set-url` a `git@github.com:<tulajdonos>/<név>.git` címre, majd
    `git push -u` a kipipált ágakkal (a `mentes/*` ágak alapból nincsenek kipipálva). Ha a tárolóban
    már van tartalom, feltöltés helyett csak `fetch` – utána Frissítés, Feltöltés (felülírás nincs).

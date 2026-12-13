@@ -90,9 +90,10 @@ minden sikeres lépés után magától továbblép:
 1. **SSH-kulcs** – ha nincs a gépen, egy gombbal létrehozza.
 2. **Beenged-e a GitHub** – ha nem: *Kulcs másolása*, *GitHub kulcsoldal ↗*
    (Authentication Key, beillesztés, Add SSH key), *Újra ellenőrzés*. Gépenként egyszer kell.
-3. **Tároló** – *Létrehozás a GitHubon ↗*: kitöltve nyílik meg a böngészőben; ott csak
-   *Create repository* (README nélkül). Amíg erre vár, narancs sáv jelzi: **Nézd meg a
-   böngészőt!** A program magától észreveszi, és a tálcán jelez.
+3. **Tároló** – ha van GitHub-token (lásd lent), *Létrehozás a GitHubon*: a program maga
+   hozza létre, böngésző nélkül. Token nélkül (vagy *Inkább böngészőben ↗*): kitöltve nyílik
+   meg a böngészőben; ott csak *Create repository* (README nélkül). Amíg erre vár, narancs
+   sáv jelzi: **Nézd meg a böngészőt!** A program magától észreveszi, és a tálcán jelez.
 4. **Összekötés és feltöltés** – a kipipált ágak felmennek.
 
 Másik gépen ugyanez az ablak köti össze a meglévő mappát (ha fent már van tartalom, csak
@@ -123,12 +124,19 @@ hozza egyformára (ahol mindkét helyen változott, beolvasztja). Tipp: a csak i
 régi ágakat előtte érdemes törölni (ágmenü → Ág törlése…), különben a Szinkronizálás
 feltölti őket.
 
-Első használatkor a program egy **csak olvasó tokent** kér (a privát tárolók listáját a
-GitHub csak így adja ki): *Token létrehozása ↗* – a GitHub oldala kitöltve nyílik –,
-ott *Repository access: All repositories* és *Repository permissions: Metadata → Read-only*
-(jogosultság nélkül a GitHub visszaállítja *Public repositories*-ra), *Generate token*, a `github_pat_…` szöveget
-beilleszted. Gépenként egyszer kell; írni, törölni nem tud. A lista ⚙ menüjében
-cserélhető, törölhető. A letöltés maga az SSH-kulccsal megy.
+## GitHub-token
+
+Első használatkor (letöltés vagy új tároló) a program egy **tokent** kér: *Token
+létrehozása ↗* – a GitHub oldala kitöltve nyílik –, ott *Repository access: All
+repositories* és *Repository permissions: Administration → Read and write* (ezzel a
+*Metadata: Read-only* is bekerül; jogosultság nélkül a GitHub visszaállítja *Public
+repositories*-ra), *Generate token*, a `github_pat_…` szöveget beilleszted. Gépenként
+egyszer kell. A tárolók listájához és új tároló létrehozásához kell – fájlokat nem tölt
+fel (az az SSH-kulccsal megy). A letöltés ablakának ⚙ menüjében cserélhető, törölhető.
+
+A régebbi, **csak olvasó** token listázni tud, tárolót létrehozni nem – a program ilyenkor
+szól. Nem kell újat készíteni: GitHubon *Tokenek* → a token → *Edit* → *Administration:
+Read and write* → *Update* (a token szövege nem változik).
 
 ## Ágváltás nem commitolt változásokkal
 
