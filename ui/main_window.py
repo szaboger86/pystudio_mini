@@ -18,6 +18,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
@@ -62,6 +63,7 @@ from ui.color_scheme import themed_icon
 from ui.conflict_bar import ConflictBar
 from ui.desktop import open_path, show_in_folder
 from ui.editor import CodeEditor
+from ui.exit_dialogs import CANCEL, DISCARD, UnsavedOnExitDialog, UploadOnExitDialog
 from ui.explain import ExplainPanel
 from ui.git import (
     GIT,
@@ -3055,6 +3057,7 @@ class MiniIDE(QMainWindow):
     # ------------------------------------------------------------ Munkamenet
 
     _quitting = False
+    _quit_states: ClassVar[list[dict]] = []
 
     def session_state(self) -> dict:
         """Ennek az ablaknak a visszaállítható állapota (ui/session.py)."""
@@ -3116,9 +3119,11 @@ class MiniIDE(QMainWindow):
                 target.close()
 
     @staticmethod
-    def quit_all() -> None:
-        """Fájl → Kilépés: minden ablak bezárása; mindegyik visszajön induláskor."""
-        states = [window.session_state() for window in _windows]
+    def quit_all(states: list[dict] | None = None) -> None:
+        """Fájl → Kilépés: minden ablak bezárása; mindegyik visszajön induláskor.
+        states: kilépéskori feltöltés után (az addigra bezárt ablakok állapota is megmarad)."""
+        states = states if states is not None else [window.session_state() for window in _windows]
+        MiniIDE._quit_states = states
         MiniIDE._quitting = True
         try:
             # Másolaton megyünk végig: a bezárt ablak kikerül a _windows listából
@@ -3326,12 +3331,92 @@ class MiniIDE(QMainWindow):
                 editor.replace_text(backup.text)
                 editor.is_dirty = True
 
-    def closeEvent(self, event):
-        # Bezárás előtt minden nem mentett fülre rákérdezünk
-        for i in range(self.tabs.count()):
-            if not self._confirm_discard(i):
-                event.ignore()
+    _uploading_on_exit = False
+
+    def _confirm_close(self) -> bool:
+        """Kilépés előtti kérdések (ui/exit_dialogs.py). True = az ablak most bezárható;
+        False = marad (Mégse, mentési hiba, vagy feltölt a háttérben, és utána maga zár be)."""
+        dirty = [w for w in map(self.tabs.widget, range(self.tabs.count()))
+                 if isinstance(w, CodeEditor) and w.is_dirty]
+        if not dirty:
+            return True
+        dialog = UnsavedOnExitDialog(self, [self._relative(e.file_path) for e in dirty])
+        dialog.exec()
+        if dialog.choice == CANCEL:
+            return False
+        if dialog.choice == DISCARD:
+            return True
+        for editor in dirty:
+            self.tabs.setCurrentWidget(editor)
+            if not self.save_editor(editor):
+                return False
+        return not self._upload_on_exit([e.file_path for e in dirty])
+
+    def _upload_on_exit(self, saved: list[Path]) -> bool:
+        """Mentés után: commit + feltöltés (git push), ha kéri. True = a feltöltés elindult,
+        a végén az ablak magától bezárul (Fájl → Kilépésnél a többi is)."""
+        panel = self.git_panel
+        root, branch = panel.root, panel.branch
+        if root is None or not branch or git_ops.operation(root) or panel._remote_job is not None:
+            return False
+        remote = git_ops.remote_name(root)
+        if remote is None:
+            return False
+        root = Path(root).resolve()
+        changed = [c.path for c in git_ops.changes(root)]
+        paths = [p.relative_to(root).as_posix() for p in saved if is_within(p, root)]
+        paths = [p for p in paths if p in changed]
+        if not paths:
+            return False
+        dialog = UploadOnExitDialog(self, branch, git_ops.remote_url(root, remote) or remote,
+                                    paths, len(changed) - len(paths))
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        ok, out = git_ops.commit(root, dialog.title(), paths)
+        if not ok:
+            QMessageBox.warning(self, "A commit nem sikerült",
+                                f"{out}\n\nA fájlok mentve vannak; feltöltés nélkül lépek ki.")
+            return False
+        quitting = MiniIDE._quitting
+        states = list(MiniIDE._quit_states)
+
+        def finish():
+            self._uploading_on_exit = False
+            if quitting:
+                MiniIDE.quit_all(states)
+            else:
+                self.close()
+
+        def done(pushed: bool, output: str):
+            if pushed:
+                finish()
                 return
+            panel._remote_failed("A feltöltés nem sikerült", output)
+            reply = QMessageBox.question(
+                self, "Kilépés feltöltés nélkül?",
+                "A commit itt megvan, csak a feltöltés maradt el – később a Git panel "
+                "Szinkronizálás / Feltöltés gombjával felteheted.\n\nKilépsz most?",
+            )
+            self._uploading_on_exit = False
+            if reply == QMessageBox.StandardButton.Yes:
+                finish()
+
+        args = ["push"] + ([] if git_ops.has_upstream(root, branch) else ["-u"]) + [remote, branch]
+        self._uploading_on_exit = True
+        panel._run_remote(args, f"feltöltés ({branch}), utána kilépés…", done)
+        self._flash(f"Commit kész, feltöltés a GitHubra ({branch}) – utána kilép")
+        return True
+
+    def closeEvent(self, event):
+        if self._uploading_on_exit:
+            # A git push még fut: bezáráskor megszakadna – a végén magától kilép
+            self._flash("Feltöltés folyamatban – a végén magától kilép")
+            event.ignore()
+            return
+        # Bezárás előtt a nem mentett fülekre rákérdezünk (mentés esetén a feltöltésre is)
+        if not self._confirm_close():
+            event.ignore()
+            return
         # Az utolsó ablak bezárásakor ennek az állapota jön vissza induláskor
         # (Fájl → Kilépésnél a quit_all már mindegyik ablakét elmentette)
         if not MiniIDE._quitting and _windows == [self]:
