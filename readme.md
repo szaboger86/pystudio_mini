@@ -271,7 +271,8 @@ Induláskor a Beállítások → Általános → Indításkor szerint visszanyit
 
 ### quit_all
 Fájl → Kilépés (Ctrl+Q): minden ablak állapotát elmenti, majd mindet bezárja. Ha egy ablakban a
-mentésre rákérdezésnél Mégse a válasz, a kilépés megáll.
+mentésre rákérdezésnél Mégse a válasz, a kilépés megáll. Kilépés előtti feltöltés után újra
+lefut, az eredeti állapotlistával.
 
 ### offer_recovery
 Induláskor: ha az előző futásból vészmentés maradt (összeomlás, kilövés), felajánlja a nem mentett
@@ -301,8 +302,20 @@ rendszer Pythonja.
 F5: a Beállítások → Futtatás szerint a beépített terminálban vagy külső terminálablakban futtatja
 az aktuális .py fájlt, a projekt Pythonjával.
 
+### _confirm_close
+Kilépés előtt egy ablakban sorolja fel a nem mentett fájlokat: Mentés / Elvetés / Mégse
+(`UnsavedOnExitDialog`, ui/exit_dialogs.py). Mentés után, ha a projektnek van GitHubos párja,
+megkérdezi, feltöltse-e (`_upload_on_exit`).
+
+### _upload_on_exit
+A most mentett (és a git szerint változott) fájlok egy commitba kerülnek a megadott címmel, majd
+`git push` a háttérben; a végén az ablak magától bezárul (Fájl → Kilépésnél a többi is). A többi
+nem commitolt változás kimarad. Ha a feltöltés nem sikerül, a commit helyben megmarad, és rákérdez,
+kilépjen-e. Félbemaradt áthozásnál vagy futó GitHub-műveletnél nem kérdez.
+
 ### closeEvent
-Ablak bezárása: a mentetlen fülekre rákérdez; az utolsó ablaknál elmenti a munkamenetet, törli a
+Ablak bezárása: a mentetlen fülekre rákérdez (`_confirm_close`); amíg a kilépés előtti feltöltés
+fut, nem zár be; az utolsó ablaknál elmenti a munkamenetet, törli a
 vészmentéseket, leállítja a háttérfolyamatokat (git-figyelő, terminál, magyarázat).
 
 
