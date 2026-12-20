@@ -249,6 +249,23 @@ def build_deb(info: PackageInfo, log: Log) -> Path:
             + f"Description: {info.summary}\n{long_desc}\n"
         )
         (debian / "control").write_text(control, encoding="utf-8")
+        postinst = debian / "postinst"
+        postinst.write_text(
+            "#!/bin/sh\n"
+            "# a KDE menü frissítése a háttérben, hogy az új indító azonnal megjelenjen\n"
+            "if [ \"$1\" = configure ]; then\n"
+            "    (command -v update-desktop-database >/dev/null 2>&1 "
+            "&& update-desktop-database -q /usr/share/applications || true) >/dev/null 2>&1\n"
+            "    for c in kbuildsycoca6 kbuildsycoca5; do\n"
+            "        if command -v \"$c\" >/dev/null 2>&1; then\n"
+            "            (nohup \"$c\" >/dev/null 2>&1 &) ; break\n"
+            "        fi\n"
+            "    done\n"
+            "fi\n"
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        postinst.chmod(0o755)
         debian.chmod(0o755)
         target = out_dir / f"{info.slug}.deb"
         _run(["dpkg-deb", "--root-owner-group", "-Zgzip", "--build", str(root), str(target)], log)
