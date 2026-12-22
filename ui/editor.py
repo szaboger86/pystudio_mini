@@ -36,6 +36,7 @@ from ui.indent import indent_width
 from ui.invisibles import SUSPICIOUS_RE, suspicious
 from ui.linter import RuffLinter, is_error
 from ui.minimap import Minimap
+from ui.shell_highlighter import ShellHighlighter, is_shell
 from ui.theme import color, theme_signals
 from ui.undo_history import UndoHistory
 
@@ -189,6 +190,8 @@ class CodeEditor(QPlainTextEdit):
             self.highlighter = MarkdownHighlighter(self.document())
         if self.file_path.suffix.lower() in (".css", ".qss"):
             self.highlighter = CssHighlighter(self.document())
+        if is_shell(self.file_path):
+            self.highlighter = ShellHighlighter(self.document())
         if self.file_path.suffix == ".py":
             self.highlighter = PythonHighlighter(self.document())
             self.linter = RuffLinter(self)
