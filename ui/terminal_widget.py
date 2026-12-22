@@ -75,6 +75,16 @@ class ScrollbackScreen(pyte.Screen):
             self.view_offset = 0
             self.dropped = 0
 
+    def erase_in_display(self, how=0, *args, **kwargs):
+        # A `clear` ESC[3J-vel az előzményt is törölni kéri; a pyte ezt a 2-vel (csak a
+        # képernyő) azonosan kezeli, így a régi kimenet visszagörgetve megmaradna.
+        super().erase_in_display(how, *args, **kwargs)
+        if how == 3:
+            # az abszolút sorszámozás folytatódik: egy régi kijelölés így érvénytelen lesz
+            self.dropped += len(self.history)
+            self.history.clear()
+            self.view_offset = 0
+
     def visible_row(self, y: int):
         """A képernyő y. sora a görgetési helyzetet figyelembe véve."""
         if self.view_offset:
