@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QSizePolicy,
     QSplitter,
+    QStackedWidget,
     QTabWidget,
     QToolBar,
     QToolButton,
@@ -468,6 +469,8 @@ class MiniIDE(QMainWindow):
         self.editor_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.editor_splitter.addWidget(editor_box)
         self.editor_splitter.addWidget(self.preview)
+        # Az előnézet a szerkesztővel egy magasságban kezdődjön, ne a fülsor mellett
+        self.preview.align_top_to(self.tabs.findChild(QStackedWidget, "qt_tabwidget_stackedwidget"))
         # Magyarázat (Claude) – az Előnézet mellett; a def sorok ⓘ jele nyitja meg
         self.explain_panel = ExplainPanel()
         self.explain_panel.close_requested.connect(self.explain_panel.hide)
@@ -475,6 +478,7 @@ class MiniIDE(QMainWindow):
         self.explain_panel.hide()
         self.editor_splitter.addWidget(self.explain_panel)
         self.editor_splitter.setCollapsible(0, False)
+        self.editor_splitter.setCollapsible(1, False)  # az Előnézet ne tűnhessen el 0 szélességgel
         self.editor_splitter.setSizes([600, 400])
 
         self.terminal = TerminalWidget()
@@ -842,7 +846,7 @@ class MiniIDE(QMainWindow):
             (self.view_ruff_action, view_prefs.RUFF, None),
             (self.view_lens_action, view_prefs.ERROR_LENS, None),
             (self.view_hover_action, view_prefs.HOVER, None),
-            (self.preview_action, view_prefs.PREVIEW, self.preview.setVisible),
+            (self.preview_action, view_prefs.PREVIEW, self._show_preview),
             (self.view_claude_action, view_prefs.CLAUDE_PANEL, self._show_claude_panel),
             (self.view_minimap_action, view_prefs.MINIMAP, None),
             (self.view_git_gutter_action, view_prefs.GIT_GUTTER, None),
@@ -885,8 +889,38 @@ class MiniIDE(QMainWindow):
             if editor is not None:
                 editor.setFocus()
 
-    def _set_preview_visible(self, on: bool):
+    def _share_side_panels(self):
+        """A szerkesztő 55%, a jobb oldali panelek (Előnézet, Magyarázat) osztoznak a többin."""
+        splitter = self.editor_splitter
+        total = sum(splitter.sizes())
+        side = [i for i in range(1, splitter.count()) if splitter.widget(i).isVisible()]
+        if not side:
+            return
+        splitter.setSizes([int(total * 0.55)] + [
+            int(total * 0.45 / len(side)) if i in side else 0 for i in range(1, splitter.count())
+        ])
+
+    def _show_preview(self, on: bool):
         self.preview.setVisible(on)
+        if not on:
+            return
+        if self.isVisible():
+            self._fit_preview()
+        else:
+            # Induláskor az ablak még nem kapta meg a végleges méretét – utána számolunk
+            QTimer.singleShot(0, self._fit_preview)
+
+    def _fit_preview(self):
+        """Ha az előnézetnek nincs használható mentett szélessége (rejtve 0-ra állt, így
+        a minimumára ugrana), kapjon rendes helyet; a beállított szélesség megmarad."""
+        if not self.preview.isVisible():
+            return
+        self.editor_splitter.refresh()  # a most megjelent panel szélessége már most számolódjon ki
+        if self.editor_splitter.sizes()[1] <= self.preview.minimumWidth():
+            self._share_side_panels()
+
+    def _set_preview_visible(self, on: bool):
+        self._show_preview(on)
         view_prefs.set_enabled(view_prefs.PREVIEW, on)
         self._update_preview_source()
 
@@ -3167,13 +3201,7 @@ class MiniIDE(QMainWindow):
         name, source = symbol
         if not self.explain_panel.isVisible():
             self.explain_panel.show()
-            # A szerkesztő 55%, a jobb oldali panelek (Előnézet, Magyarázat) osztoznak a többin
-            splitter = self.editor_splitter
-            total = sum(splitter.sizes())
-            side = [i for i in range(1, splitter.count()) if splitter.widget(i).isVisible()]
-            splitter.setSizes([int(total * 0.55)] + [
-                int(total * 0.45 / len(side)) if i in side else 0 for i in range(1, splitter.count())
-            ])
+            self._share_side_panels()
         inside = self.project_root is not None and is_within(editor.file_path, self.project_root)
         label = self._relative(editor.file_path) if self.project_root else editor.file_path.name
         qualname = explain.qualified_name(editor.toPlainText(), line)
@@ -3188,12 +3216,7 @@ class MiniIDE(QMainWindow):
     def _show_ai_panel(self):
         if not self.explain_panel.isVisible():
             self.explain_panel.show()
-            splitter = self.editor_splitter
-            total = sum(splitter.sizes())
-            side = [i for i in range(1, splitter.count()) if splitter.widget(i).isVisible()]
-            splitter.setSizes([int(total * 0.55)] + [
-                int(total * 0.45 / len(side)) if i in side else 0 for i in range(1, splitter.count())
-            ])
+            self._share_side_panels()
 
     def explain_problem(self, path: Path, diag: dict):
         """✨ Mit jelent? – a Ruff- / Python-hiba magyarázata a környező kód alapján."""
