@@ -4,7 +4,7 @@ Részletes lista arról, mit tud most a program. A Névjegy ablak rövid összef
 (`app_version.py` → `DEV_STATE`) erre a fájlra hivatkozik. Bővebben: Súgó → Témakörök
 (Shift+F1) és a `readme.md` (a kód felépítése).
 
-Utolsó frissítés: 2026. december 13. – 0.12.0
+Utolsó frissítés: 2026. december 22. – 0.13.1
 
 ## Cél
 
