@@ -11,6 +11,7 @@ pystudio_mini/
 └── ui/
     ├── __init__.py
     ├── highlighter.py         # PythonHighlighter (szintaxis-kiemelés, többsoros stringek)
+    ├── shell_highlighter.py   # ShellHighlighter (.sh, .bash, shebang) – az összehasonlító nézetben is
     ├── editor.py              # LineNumberArea + CodeEditor
     ├── linter.py              # RuffLinter (élő ellenőrzés) + ruff_fix_and_format
     ├── interpreter.py         # venv / Python értelmező és projektgyökér felderítése
