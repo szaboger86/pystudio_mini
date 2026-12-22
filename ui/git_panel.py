@@ -19,6 +19,7 @@ utána, fájl megnyitása, állapotüzenet).
 from __future__ import annotations
 
 from collections.abc import Callable
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, Qt
@@ -60,6 +61,18 @@ from ui.theme import color
 PATH_ROLE = Qt.ItemDataRole.UserRole
 SHA_ROLE = Qt.ItemDataRole.UserRole + 1
 STASH_ROLE = Qt.ItemDataRole.UserRole + 2
+
+
+def _commit_tooltip(info: git_ops.CommitInfo, max_lines: int = 25) -> str:
+    """Cím, leírás, majd rövid SHA, szerző és idő – HTML, hogy a hosszú sorok törjenek."""
+    parts = [f"<b>{escape(info.title)}</b>"]
+    lines = info.description.splitlines()
+    if len(lines) > max_lines:
+        lines = [*lines[:max_lines], "…"]
+    if lines:
+        parts.append("<br>".join(escape(line) for line in lines))
+    parts.append(f"<i>{escape(info.short)} – {escape(info.author)}, {escape(info.when)}</i>")
+    return "".join(f"<p style='margin:4px 0'>{part}</p>" for part in parts)
 
 
 class GitPanel(QWidget):
@@ -433,10 +446,12 @@ class GitPanel(QWidget):
         self.history_label.setText(f"Commitok – {self.branch or 'leválasztott HEAD'}")
         for info in git_ops.history(root):
             refs = ", ".join(r.replace("HEAD -> ", "") for r in info.refs.split(", ") if r and r != "HEAD")
-            subject = f"[{refs}]  {info.subject}" if refs else info.subject
-            item = QTreeWidgetItem([subject, info.when])
+            # A listában csak a cím; a leírás rámutatásra (buboréksúgó)
+            item = QTreeWidgetItem([f"[{refs}]  {info.title}" if refs else info.title, info.when])
             item.setData(0, SHA_ROLE, info.sha)
-            item.setToolTip(0, f"{info.short} – {info.author}\n{info.subject}")
+            tip = _commit_tooltip(info)
+            item.setToolTip(0, tip)
+            item.setToolTip(1, tip)
             if info.subject.startswith("WIP:"):
                 item.setForeground(0, color("placeholder"))
             self.history.addTopLevelItem(item)
