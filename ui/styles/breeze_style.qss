@@ -374,6 +374,7 @@ QLabel#wizardWarningLabel {
     background-color: #e3e5e7;
     border-right: 1px solid #d5d7d9;
 }
+#activitySeparator { background-color: #c3c6c9; border: none; }
 QToolButton#activityButton {
     border: none;
     border-left: 3px solid transparent;

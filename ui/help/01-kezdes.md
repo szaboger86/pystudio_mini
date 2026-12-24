@@ -21,7 +21,7 @@ csomagkészítés és célzott AI-segédek.
 
 | Rész | Mire való |
 |---|---|
-| Bal szélső ikonsor | Mappanézet · Git · Keresés és csere |
+| Bal szélső ikonsor | Mappanézet · Keresés és csere, az elválasztó alatt: Git · Tag |
 | Szerkesztő (középen) | fülek, alattuk a fájl helye a projektben |
 | Alsó panel | Terminál és Problémák (Ctrl+J: ki/be) |
 | Jobb oldal | Előnézet (Markdown, HTML) és Magyarázat / ✨ AI |

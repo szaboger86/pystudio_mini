@@ -60,6 +60,9 @@ SVG_ICONS: dict[str, str] = {
         <path {_STROKE} d="M7 7.5v9"/>
         <path fill="none" stroke="{{accent}}" stroke-width="1.6" stroke-linecap="round"
               d="M17 9.5c0 4.5-10 3-10 7"/>""",
+    "tag": f"""
+        <path {_STROKE} d="M3.5 4.5v7l9 9 8-8-9-9h-7z"/>
+        <circle fill="none" stroke="{{accent}}" stroke-width="1.6" cx="8" cy="9" r="1.6"/>""",
     "python": f"""
         <path {_STROKE} d="M12 3c-4 0-4 1.5-4 3v2h4.5v1H6c-2 0-3 1.5-3 4s1 4 3 4h1.5v-2.5c0-1.5 1-2.5 2.5-2.5h4.5c1.4 0 2.5-1.1 2.5-2.5V6c0-1.5-1-3-5-3z"/>
         <path fill="none" stroke="{{accent}}" stroke-width="1.6" stroke-linejoin="round"

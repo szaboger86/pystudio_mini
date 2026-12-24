@@ -50,6 +50,8 @@ pystudio_mini/
     ├── git.py                 # Git állapot + helyi ágak (csak helyi műveletek, nincs push)
     ├── git_ops.py             # Commit, pillanatkép, áthozás (merge / cherry-pick), stash, visszaállás
     ├── git_panel.py           # Git nézet az oldalsávban
+    ├── tag_panel.py           # Tag nézet az oldalsávban (lista, Új tag ablak, jelvény a commitlistában)
+    ├── git_tags.py            # git tag műveletek, javasolt név, GitHub-állapot
     ├── github_setup.py        # GitHubra tétel: SSH-kulcs, belépés, tároló (tokennel / böngészőben), feltöltés
     ├── github_api.py          # GitHub REST: tárolók listája, új tároló (token), helyi klónok
     ├── new_project.py         # Fájl → Új projekt: mappa, kezdőfájlok, git (main + dev), kérésre GitHub
@@ -134,7 +136,7 @@ vagy egy git-ág commitolt állapota; deb-nél a projekt saját build_deb.sh-ja 
 Szükséges eszközök: deb – dpkg-deb; rpm – sudo apt install rpm; Arch – zstd;
 Flatpak – sudo apt install flatpak-builder (az első építés ~1–2 GB futtatókörnyezetet tölt le).
 
-Oldalsáv: bal szélén függőleges ikonsor – Mappanézet / Git. A Git nézetben: commit üzenet +
+Oldalsáv: bal szélén függőleges ikonsor – Mappanézet, Keresés | Git, Tag. A Git nézetben: commit üzenet +
 Commit (csak a kipipált fájlok) / Pillanatkép, Változások (dupla klikk: különbség), Ágak útja
 (dev →(n)→ preview →(m)→ main), Commitok (jobb klikk: megtekintés, fájl visszaállítása,
 visszavonás új commitban, új ág innen, visszaállás – előtte mentő ág: mentes/<ág>-<idő>).
@@ -366,6 +368,9 @@ Eredmény: állapotsor-üzenet, ha volt teendő igénylő eset, összefoglaló a
 Projekt megnyitásakor (projektenként egyszer) csendes `git fetch` – csak SSH-s címnél és
 „használom” módban; hibát nem jelez. Utána a Szinkronizálás gomb mutatja a ↓ / ↑ számokat.
 
+### push_tags / delete_remote_tag
+A Tag nézet hálózati műveletei: `git push origin refs/tags/<név>`, illetve `--delete`. Felülírás nincs.
+
 ### do_fetch
 ⇣ Letöltés: `git fetch` a háttérben – megnézi, mi van a GitHubon; a helyi ágakhoz nem nyúl, csak
 a ↑ / ↓ számok frissülnek.
@@ -402,6 +407,28 @@ a tároló létrejöttekor a tálcán jelez és előre hozza az ablakot. Négy e
 ### _run_remote
 A hálózati git-műveletek futtatója (QProcess, háttérben): jelszót nem kér (`GIT_TERMINAL_PROMPT=0`,
 SSH BatchMode), így nem akad meg; a hibát érthető magyar tanáccsá alakítja (`explain_remote_error`).
+
+## ui/tag_panel.py – Tag nézet
+
+### TagPanel
+A tagek listája (szűrés, ág, GitHub-állapot), részletek, új tag, összehasonlítás, törlés. A hálózati
+részt a `GitPanel` végzi, így egyszerre egy GitHub-művelet fut.
+
+### TagBadgeDelegate
+A commitlista zöld tag-jelvényei; kattintásra a főablak `_show_tag` függvénye a Tag nézetre ugrik.
+
+## ui/git_tags.py – tag-műveletek
+
+### tags
+A helyi és a GitHubon lévő tagek együtt. Az ágat előbb az utótag (`-dev`) dönti el, különben az, hogy
+melyik ágon van rajta a commit (a main elöl).
+
+### fetch_args
+A `git fetch` paraméterei: az ágak mellett a GitHub tagjeit a `refs/pystudio/remote-tags/` alá írja
+(a git magától nem tartja nyilván, mi van fent). Csak helyben létezik, nem töltődik fel.
+
+### suggest_name
+Javasolt név: main → `v0.13.2`, más ág → `v0.13.2-dev`; a verziószám a megjelölt commit fájljaiból.
 
 ## ui/git_ops.py – git-műveletek
 

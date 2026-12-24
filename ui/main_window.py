@@ -111,6 +111,7 @@ from ui.settings import (
     toolbar_style,
 )
 from ui.tabs import ProjectTabWidget
+from ui.tag_panel import TagPanel
 from ui.templates import EXECUTABLE_SUFFIXES, template_for
 from ui.terminal import find_terminal, launch_in_terminal
 from ui.terminal_widget import TerminalWidget
@@ -156,6 +157,7 @@ class MiniIDE(QMainWindow):
 
         self.git = GitWatcher(self)
         self.git.info_changed.connect(self._on_git_info)
+        self.git.tags_changed.connect(self._on_tags_changed)
 
         self._create_actions()
         self._setup_ui()
@@ -406,7 +408,7 @@ class MiniIDE(QMainWindow):
         self.project_tree.file_activated.connect(self.open_file)
         self.project_tree.context_menu_requested.connect(self._on_tree_context_menu)
 
-        # Oldalsáv második nézete: Git (commit, változások, ágak útja, commitok)
+        # Git nézet (commit, változások, ágak útja, commitok)
         self.git_panel = GitPanel()
         self.git_panel.before_git = self._save_all_before_git
         self.git_panel.after_change = self._after_git_panel_change
@@ -417,14 +419,23 @@ class MiniIDE(QMainWindow):
         self.git_panel.resolve_conflicts = self.resolve_conflicts
         self.git_panel.ai_review = self.run_ai_review
         self.git_panel.current_file = self._current_rel_file
-        self.project_tree.add_view(self.git_panel, "Git")
-        # Oldalsáv harmadik nézete: keresés és csere a projektben (ui/search_panel.py)
+        self.git_panel.new_tag = lambda sha: self.tag_panel.new_tag(sha)
+        self.git_panel.show_tag = self._show_tag
+        self.git_panel.tags_changed = lambda: self.tag_panel.refresh_later()
+        # Tag nézet: verziók megjelölése (ui/tag_panel.py)
+        self.tag_panel = TagPanel(self.git_panel)
+        self.tag_panel.flash = self._flash
+        # Oldalsáv második nézete: keresés és csere a projektben (ui/search_panel.py)
         self.search_panel = SearchPanel()
         self.search_panel.open_at = self._open_at_match
         self.search_panel.open_texts = self._open_editor_texts
         self.search_panel.replace_in_editor = self._replace_in_open_editor
         self.search_panel.flash = self._flash
+        # Sorrend: helyi nézetek (Mappanézet, Keresés) | gites nézetek (Git, Tag)
         self.project_tree.add_view(self.search_panel, "Keresés és csere (Ctrl+Shift+F)")
+        self.project_tree.add_separator()
+        self.project_tree.add_view(self.git_panel, "Git")
+        self.project_tree.add_view(self.tag_panel, "Tag – verziók megjelölése")
         # F2 / Delete a fában (csak ott, a szerkesztőben a Delete törlés marad)
         for shortcut, slot in (("F2", self.rename_path), ("Del", self.delete_path)):
             action = QAction(self.project_tree.tree)
@@ -1144,10 +1155,20 @@ class MiniIDE(QMainWindow):
         """Ctrl+Shift+F: oldalsáv → Keresés; a kijelölt szöveg (ha egy soros) lesz a keresett."""
         if not self.view_tree_action.isChecked():
             self.view_tree_action.setChecked(True)
-        self.project_tree.show_view(2)
+        self.project_tree.show_view(self.project_tree.view_index(self.search_panel))
         editor = self.tabs.currentWidget()
         selected = editor.textCursor().selectedText() if isinstance(editor, CodeEditor) else ""
         self.search_panel.focus_query(selected if "\u2029" not in selected else "")
+
+    def _show_tag(self, name: str):
+        """A Git panel commitlistájának tag-jelvényéről: Tag nézet, a tag kijelölve."""
+        self.project_tree.show_view(self.project_tree.view_index(self.tag_panel))
+        self.tag_panel.show_tag(name)
+
+    def _on_tags_changed(self):
+        """A .git/refs/tags változott (akár a terminálból): jelvények és a Tag nézet frissítése."""
+        self.git_panel.mark_stale(self.git_panel.branch)
+        self.tag_panel.refresh_later()
 
     def _open_at_match(self, path: Path, line: int, column: int, length: int):
         """Keresési találat: a fájl megnyitása, a találat kijelölve, középre görgetve."""
@@ -1241,12 +1262,15 @@ class MiniIDE(QMainWindow):
         self.project_tree.set_view_icon(
             0, themed_icon("folder", dark, lambda: own_icon("folder-open"))
         )
-        self.project_tree.set_view_icon(
-            1, themed_icon("vcs-branch", dark, lambda: own_icon("branch"))
-        )
-        self.project_tree.set_view_icon(
-            2, themed_icon("edit-find", dark, lambda: own_icon("document-open"))
-        )
+        for panel, theme_name, fallback in (
+            (self.search_panel, "edit-find", "document-open"),
+            (self.git_panel, "vcs-branch", "branch"),
+            (self.tag_panel, "tag", "tag"),
+        ):
+            self.project_tree.set_view_icon(
+                self.project_tree.view_index(panel),
+                themed_icon(theme_name, dark, lambda f=fallback: own_icon(f)),
+            )
         if hasattr(self, "venv_button"):
             self._refresh_interpreter_status()  # a venv-ikon is a színmódhoz igazodjon
         if hasattr(self, "git"):
@@ -2422,6 +2446,10 @@ class MiniIDE(QMainWindow):
                 self.git_panel.set_root(self.git.root, branch)
             else:
                 self.git_panel.mark_stale(branch)
+            if self.tag_panel.root != self.git.root:
+                self.tag_panel.set_root(self.git.root, branch)
+            else:
+                self.tag_panel.mark_stale(branch)
         button = self.git_button
         if GIT is None:
             button.setText("Nincs git")
@@ -2460,8 +2488,9 @@ class MiniIDE(QMainWindow):
 
     def _update_git_badge(self, info: GitInfo | None):
         """Pötty a bal oldali Git ikonon: kék = nem commitolt változás, piros = ütközés."""
+        index = self.project_tree.view_index(self.git_panel)
         if info is None or info.clean:
-            self.project_tree.set_view_badge(1, None, "Git" + ("" if info is None else " – nincs változás"))
+            self.project_tree.set_view_badge(index, None, "Git" + ("" if info is None else " – nincs változás"))
             return
         parts = []
         if info.conflicts:
@@ -2471,7 +2500,7 @@ class MiniIDE(QMainWindow):
         if info.untracked:
             parts.append(f"{info.untracked} új")
         key = "diag-error" if info.conflicts else "menu-header"
-        self.project_tree.set_view_badge(1, color(key), "Git – " + ", ".join(parts))
+        self.project_tree.set_view_badge(index, color(key), "Git – " + ", ".join(parts))
 
     def _build_git_menu(self):
         menu = self.git_menu
@@ -3061,6 +3090,7 @@ class MiniIDE(QMainWindow):
         # A Git beállítások (pl. GitHub használata) a Git panelen azonnal látszódjanak
         for window in _windows:
             window.git_panel.mark_stale(window.git.info.branch if window.git.info else None)
+            window.tag_panel.refresh_later()
 
     @staticmethod
     def _apply_appearance_everywhere():

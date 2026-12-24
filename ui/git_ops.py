@@ -139,6 +139,10 @@ def history(root: Path, limit: int = 200) -> list[CommitInfo]:
     return _log(root, f"-n{limit}")
 
 
+def commit_info(root: Path, sha: str) -> CommitInfo | None:
+    return next(iter(_log(root, "-n1", sha)), None)
+
+
 def commits_between(root: Path, base: str, tip: str, limit: int = 1000) -> list[CommitInfo]:
     """A tip-ben megvan, a base-ben nincs (git log base..tip) – a legújabb elöl.
     Pl. commits_between(root, "origin/dev", "dev") = ami csak helyben van (↑)."""
