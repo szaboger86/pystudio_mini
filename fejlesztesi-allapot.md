@@ -13,7 +13,7 @@ LOQ) között is ott folytatható a munka, ahol abbahagytad – GitHubon kereszt
 
 ## Szerkesztő
 
-- Szintaxiskiemelés (Python, Markdown), Breeze sötét / világos téma
+- Szintaxiskiemelés (Python, Markdown, CSS / QSS, shell), Breeze sötét / világos téma
 - Kódkiegészítés és súgó rámutatáskor (jedi), zárójel-párosítás, minimap
 - Keresés / csere (fájlban és a projektben), ugrás sorra
 - Tab-beállítás, láthatatlan karakterek, nagyítás (Ctrl+görgő)
@@ -50,6 +50,8 @@ LOQ) között is ott folytatható a munka, ahol abbahagytad – GitHubon kereszt
   a számláló csak a valódi új munkát mutatja (másolat, merge, csak-verzió nélkül);
   az `app_version.py` ágonként saját (csatorna, verzió)
 - Ágmenü: helyi | GitHub oszlop, eltérő commitok összehasonlítása, ág törlése
+- **Tag nézet**: verziók megjelölése ágonként (`v0.13.2`, `v0.13.2-dev`), összehasonlítás az előző
+  taggel, feltöltés; jelvény a commitlistában, a Szinkronizálás is viszi
 - Ütközések feloldása a szerkesztőben, visszavonás, visszaállás mentő ággal (`mentes/…`)
 - Félretett változások (stash): lista, megtekintés, visszaállítás (megtartva is), eldobás;
   összes változás félretétele a Változások menüből

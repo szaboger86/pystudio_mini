@@ -58,3 +58,8 @@ Unicode-karakterek (NBSP, nulla szélességű szóköz) kiemelése és javítás
 
 A `.md` fájlokban a címsorok, **félkövér**, *dőlt*, `kód`, idézet, felsorolás, hivatkozás
 és ``` kódblokk kiemelve látszik; a formázott nézet: Előnézet (Ctrl+Shift+V).
+
+## Shell-szkriptek
+
+A `.sh` és `.bash` fájlok (kiterjesztés nélkül a `#!/bin/sh` vagy `bash` kezdősorúak) színezve
+látszanak a szerkesztőben és az Összehasonlítás nézetben is.

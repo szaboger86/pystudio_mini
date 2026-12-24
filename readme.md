@@ -1,6 +1,115 @@
+<p align="center">
+  <img src="icons/pystudio-mini.svg" alt="PyStudio Mini ikon" width="96">
+</p>
 
-# Project szerkezete:
+<h1 align="center">PyStudio Mini</h1>
 
+<p align="center">
+  Könnyű, magyar nyelvű Python fejlesztőkörnyezet Linuxra, beépített Git- és GitHub-kezeléssel.
+</p>
+
+![A PyStudio Mini főablaka: Git nézet, szerkesztő és beépített terminál](docs/kepernyokep.png)
+
+A PyStudio Mini egy saját fejlesztésű Python IDE, amely a VS Code kiváltására készül,
+elsősorban Debian és KDE Plasma alá. A projekt aktív fejlesztés alatt áll.
+
+> **Megjegyzés az AI-közreműködésről:** A kód nagy része AI (Claude) segítségével
+> készült, emberi tervezés, irányítás és folyamatos ellenőrzés mellett. A
+> funkcionalitásért és a projekt irányáért a szerző felel.
+
+## Mit tud?
+
+| Terület | Mit kínál |
+|---|---|
+| **Szerkesztő** | Szintaxiskiemelés, kódkiegészítés, keresés és csere, minimap, helyi előzmények |
+| **Ellenőrzés** | Élő Python- és Ruff-ellenőrzés a sorok végén, formázás egy gombbal |
+| **Futtatás** | Beépített terminál, a projekt virtuális környezetének (venv) felismerése |
+| **Git** | Commit, ágak, tagek, félretett változások, ütközések feloldása grafikus felületen |
+| **GitHub** | Új tároló létrehozása, projekt letöltése, minden ág szinkronizálása egy gombbal |
+| **Előnézet** | Élő Markdown- és HTML-előnézet |
+| **Csomagkészítés** | Varázsló `.deb`, `.rpm`, Arch és Flatpak csomaghoz |
+| **AI-segédek** | Kódmagyarázat, commitüzenet-javaslat és Claude Code panel (nem kötelező) |
+| **Megjelenés** | Breeze, Modern és Klasszikus stílus, világos és sötét mód |
+
+A funkciók részletes listája: [fejlesztesi-allapot.md](fejlesztesi-allapot.md)
+
+## Telepítés
+
+```bash
+git clone https://github.com/szaboger86/pystudio_mini.git
+cd pystudio_mini
+```
+
+### Futtatás forrásból
+
+Python 3.11 vagy újabb és a `python3-venv` csomag kell hozzá.
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python main.py
+```
+
+Indításkor megadható egy mappa vagy fájl is: `.venv/bin/python main.py ~/Projects/projektem`
+
+### Debian csomagból
+
+```bash
+bash packaging/deb/build_deb.sh
+sudo apt install ./build/pystudio-mini.deb
+```
+
+A csomag a rendszer PySide6-ját használja, ezért olyan kiadás kell hozzá, amelynek a
+tárolójában megvannak a `python3-pyside6` csomagok (például Debian 13).
+
+## Gyakori gyorsbillentyűk
+
+| Billentyű | Művelet |
+|---|---|
+| `Ctrl+O` | Mappa megnyitása projektként |
+| `Ctrl+Alt+N` | Új projekt |
+| `Ctrl+S` | Mentés |
+| `F5` / `Shift+F5` | Futtatás / leállítás |
+| `Ctrl+Shift+F` | Keresés a projektben |
+| `Ctrl+Shift+I` | Ruff: javítás és formázás |
+| `Ctrl+Shift+V` | Markdown- vagy HTML-előnézet |
+| `Ctrl+J` | Alsó panel ki/be |
+| `Ctrl+Alt+C` | Claude Code panel |
+| `Shift+F1` | Súgó |
+
+A teljes lista: [Gyorsbillentyűk](ui/help/08-billentyuk.md)
+
+## Súgó
+
+A programban a **Súgó → Témakörök** alatt, vagy itt a GitHubon:
+
+- [Első lépések](ui/help/01-kezdes.md)
+- [Szerkesztő](ui/help/02-szerkeszto.md)
+- [Keresés](ui/help/03-kereses.md)
+- [Futtatás](ui/help/04-futtatas.md)
+- [Git és GitHub](ui/help/05-git.md)
+- [AI-segédek](ui/help/06-ai.md)
+- [Csomagkészítés](ui/help/07-csomag.md)
+
+## Licenc
+
+Copyright (c) 2026 Szabó Gergely
+
+Ez a projekt a **CC BY-NC-SA 4.0** licenc alatt áll. Szabadon használható,
+módosítható és ingyenesen továbbadható a szerző feltüntetésével, ugyanezen
+licenc alatt, de **nem értékesíthető**. Részletek: [LICENSE.md](LICENSE.md)
+
+A `fonts/` mappában lévő betűtípusok a saját licencük (SIL OFL) alatt állnak.
+
+## Fejlesztőknek
+
+A részek kattintásra nyílnak le. A függvényleírásokat maga a PyStudio is olvassa: a
+szerkesztőben a kék **ⓘ** jel ezeket mutatja meg, ezért a címsoraikat ne nevezd át.
+
+<details markdown="1">
+<summary><b>A projekt szerkezete</b></summary>
+
+```text
 pystudio_mini/
 ├── main.py                  # Indítás (QApplication + MiniIDE); argumentum: mappa vagy fájl
 ├── icons/                   # Alkalmazásikon (pystudio-mini.svg)
@@ -11,6 +120,7 @@ pystudio_mini/
 └── ui/
     ├── __init__.py
     ├── highlighter.py         # PythonHighlighter (szintaxis-kiemelés, többsoros stringek)
+    ├── shell_highlighter.py   # ShellHighlighter (.sh, .bash, shebang) – az összehasonlító nézetben is
     ├── editor.py              # LineNumberArea + CodeEditor
     ├── linter.py              # RuffLinter (élő ellenőrzés) + ruff_fix_and_format
     ├── interpreter.py         # venv / Python értelmező és projektgyökér felderítése
@@ -50,6 +160,8 @@ pystudio_mini/
     ├── git.py                 # Git állapot + helyi ágak (csak helyi műveletek, nincs push)
     ├── git_ops.py             # Commit, pillanatkép, áthozás (merge / cherry-pick), stash, visszaállás
     ├── git_panel.py           # Git nézet az oldalsávban
+    ├── tag_panel.py           # Tag nézet az oldalsávban (lista, Új tag ablak, jelvény a commitlistában)
+    ├── git_tags.py            # git tag műveletek, javasolt név, GitHub-állapot
     ├── github_setup.py        # GitHubra tétel: SSH-kulcs, belépés, tároló (tokennel / böngészőben), feltöltés
     ├── github_api.py          # GitHub REST: tárolók listája, új tároló (token), helyi klónok
     ├── new_project.py         # Fájl → Új projekt: mappa, kezdőfájlok, git (main + dev), kérésre GitHub
@@ -72,120 +184,60 @@ pystudio_mini/
     ├── tabs.py                # Kétsoros fülek (fájlnév + projekt/almappa)
     ├── project_tree.py        # ProjectFilterProxy + ProjectTreeWidget
     └── main_window.py         # MiniIDE főablak, ablakkezelés, állapotsor, futtatás
+```
 
+</details>
 
+<details markdown="1">
+<summary><b>Működési részletek</b></summary>
 
-# Telepítés: 
+**Megjelenés**
 
-  `.venv/bin/pip install -r requirements.txt`
-  `Indítás:   .venv/bin/python main.py [mappa vagy fájl]`
+- A stílusok a `ui/styles/<név>_style.qss` fájlokban vannak, világos színekkel. A sötét
+  változatot a program állítja elő belőlük (`to_dark_qss`), erre jön rá a kézi finomhangolás
+  (`<név>_style_dark.qss`).
+- A szerkesztő színei külön választhatók (`ui/theme.py`, `EDITOR`).
+- Wayland alatt az ikon telepítve a `.desktop` fájlból jön (`setDesktopFileName`), fejlesztés
+  közben a `setWindowIcon` hívásból (KWin 6.2+).
 
+**Ágváltás nem commitolt változásokkal**
 
-# Gyorsbillentyűk:
+- Alapból a változások átjönnek az új ágra. Ütközésnél a program kérdez: félretétel és váltás,
+  változások átvitele, vagy eldobás és váltás (biztonságból ez is stash-be kerül).
+- A Beállítások → Git alatt választható még: „Mindig kérdezzen” és „Ágonkénti automatikus
+  félretétel”.
 
-  Ctrl+N         Új fájl (sablonnal)       Ctrl+Shift+N   Új mappa
-  Ctrl+O         Mappa megnyitása          Ctrl+Shift+O   Fájl megnyitása
-  Ctrl+S         Mentés                    Ctrl+Shift+S   Mentés másként
-  F2 / Del       Átnevezés / Kukába (fa)   Ctrl+Shift+I   Ruff: javítás és formázás
-  F5             Futtatás (Beállítások)    Ctrl+F5        Futtatás külső terminálban
-  Shift+F5       Leállítás / Ctrl+C
-  Ctrl+,         Beállítások               Ctrl+Shift+C/V Másolás/beillesztés a terminálban
-  Ctrl+J         Alsó panel ki/be          Ctrl+Shift+V   Előnézet (Markdown, HTML)
-  Ctrl+Shift+J   Terminál                  Ctrl+Alt+C     Claude Code panel
+**Pillanatkép gomb**
 
+- Gyors helyi commit a munkamappa összes változásából (`git add -A`), külön üzenet nélkül:
+  `WIP: pillanatkép ÉÉÉÉ-HH-NN ÓÓ:PP`. Előtte menti a nyitott füleket.
 
+**GitHub**
 
-# Megjelenés (a Pénzügyi Napló mintájára): Beállítások (Ctrl+,) → Megjelenés.
+- A bejelentkezés SSH-kulccsal történik, jelszó nem kell. Felülírás (force push) nincs.
+- A tárolók listájához és új tároló létrehozásához fine-grained token kell (Administration:
+  Read and write). Helye: `~/.config/PyStudioMini/github_token`, 0600 jogosultsággal.
+- A letöltött projektek célmappája a legutóbbi projektek leggyakoribb szülőmappája, a
+  beállításokban átírható (`github/clone_dir`).
 
-  Stílus (Breeze / Modern / Klasszikus) = ui/styles/<név>_style.qss, világos színekkel.
-  Sötét színmód: a program a világos QSS-ből állítja elő (to_dark_qss), utána jön
-  a <név>_style_dark.qss. Ikonok: rendszertéma (Breeze; sötétben breeze-dark).
-  A szerkesztő színei külön választhatók (ui/theme.py EDITOR).
+**Csomagolás**
 
-Git (állapotsor bal oldala): ág neve, ● módosított, +új fájlok, ✔ tiszta, ⚠ ütközés.
-Kattintásra két oszlop (ui/branch_grid.py): bal oldalt a helyi ágak (váltás), jobb oldalt a
-távoli ágak csak támpontként – kattintani ott csak a csak fent lévő ágra lehet (helyi pár
-létrehozása). Eltérésnél ⓘ: az eltérő commitok egyenként, összehasonlítással
-(ui/branch_compare.py). Alatta új ág, git init.
-Ágváltáskor a nem mentett fájlokat menteni kell; utána a nyitott fájlok újratöltődnek.
-Nem commitolt változások ágváltáskor (Beállítások → Git), alapból VSCode-szerűen:
-  a változások jönnek az új ágra (git switch); ütközésnél kérdez:
-  Félretétel és váltás (Stash & Checkout) / Változások átvitele (Migrate Changes) /
-  Eldobás és váltás (Force Checkout – biztonságból mégis stash-be kerül).
-  Választható még: „Mindig kérdezzen” és „Ágonkénti automatikus félretétel (auto-stash)”.
+- A Ruff nincs a Debian tárolóiban, ezért a build a gépen talált binárist teszi a csomagba
+  (`/usr/lib/pystudio-mini/ruff`), a csomag emiatt amd64-es. Ha a gépen is van Ruff, a program
+  azt használja.
+- Az ág neve, verziója és csatornája egyetlen helyen szerepel: `app_version.py`.
 
-Csomagolás (.deb) – a Pénzügyi Napló mintájára:
-  bash packaging/deb/build_deb.sh        → build/pystudio-mini.deb
-  (vagy a Build and Backup programból: a projekt „(alap)” változata)
-  sudo apt install ./build/pystudio-mini.deb
-A csomag a RENDSZER PySide6-ját (python3-pyside6.*, Qt 6.8) és a python3-pyte-t
-használja; a fejlesztői .venv (pip-es PySide6) nem kerül bele. A Ruff nincs a Debian
-tárolókban, ezért a build a gépen talált Ruff binárist a csomagba teszi (/usr/lib/pystudio-mini/ruff;
-a csomag ettől amd64 lesz). Ha a gépen is van Ruff (pl. pipx install ruff), a program azt használja.
-Wayland-ikon: telepítve a .desktop fájlból (setDesktopFileName), fejlesztés közben
-a setWindowIcon-ból (xdg-toplevel-icon protokoll, KWin 6.2+).
+**Kódmagyarázat**
 
-Nézet menü: projektfa, alsó panel, állapotsor, előnézet ki/be; eszköztár stílusa;
-Ruff-ellenőrzés és ErrorLens (hibaüzenet a sor végén) ki/be. Az állapotuk megmarad.
-QSS ≠ CSS: a QSS a Qt-ablakokat formázza (ui/styles/*.qss), a CSS a HTML-oldalakat.
+- Ahol nincs leírás az alábbi függvénylistában, ott narancs **Ⓒ** jel látszik: azt Claude
+  magyarázza el, előtte rákérdez.
+- Claude válaszai a projektbe kerülnek (`.pystudio/explain/<fájl>/<Osztály.függvény>.md`),
+  commitolhatók. Ha a kód azóta változott, „⚠ elavult” jelzést kapnak.
 
-Csomag készítése a projektből (Futtatás menü): formátumválasztó (deb / rpm / Arch / Flatpak),
-majd varázsló: adatok → függőségek → tartalom → összegzés → készítés. Forrás lehet a munkamappa
-vagy egy git-ág commitolt állapota; deb-nél a projekt saját build_deb.sh-ja is választható.
-Szükséges eszközök: deb – dpkg-deb; rpm – sudo apt install rpm; Arch – zstd;
-Flatpak – sudo apt install flatpak-builder (az első építés ~1–2 GB futtatókörnyezetet tölt le).
+</details>
 
-Oldalsáv: bal szélén függőleges ikonsor – Mappanézet / Git. A Git nézetben: commit üzenet +
-Commit (csak a kipipált fájlok) / Pillanatkép, Változások (dupla klikk: különbség), Ágak útja
-(dev →(n)→ preview →(m)→ main), Commitok (jobb klikk: megtekintés, fájl visszaállítása,
-visszavonás új commitban, új ág innen, visszaállás – előtte mentő ág: mentes/<ág>-<idő>).
-Build and Backup: Futtatás menü / eszköztár – a külön programot indítja (build-gui).
-GitHub (ha a projektnek van távoli tárolója): a Git panelen az ágak eltérése (↑ csak itt, ↓ csak
-fent, ✔ egyezik), fő gombként ⇅ Szinkronizálás (minden ág egyszerre: le és fel), a ▾ menüben
-áganként ⇣ Letöltés (fetch) / ⇣ Frissítés (pull) / ⇡ Feltöltés (push); projekt megnyitásakor
-csendes letöltés (a gombon ↓ n, félkövér, ha a GitHubon újabb van); az ágmenü
-jobb oszlopában a távoli ágak, fejlécében ⇣ Letöltés. Feltöltés előtt rákérdez, felülírás (force push) nincs. Beállítások → Git → GitHub:
-használom / nem használom (szürke gombok) / rejtve. Bejelentkezés SSH-kulccsal (git@github.com:…).
-Ha még nincs távoli tároló: ⇡ GitHubra tétel… (https-címnél: 🔑 SSH-ra állítás…) – lépésenkénti
-ablak (ui/github_setup.py): SSH-kulcs (ha nincs, létrehozza), GitHub-belépés ellenőrzése (ha nem
-enged be: kulcs másolása + a GitHub kulcsoldala), tároló létrehozása (van token: POST /user/repos;
-nincs: a kitöltött github.com/new oldalon, a program figyeli, mikor jött létre), majd a cím
-beállítása és a kipipált ágak feltöltése. Jelszó nem kell. Belépési hibánál a hibaablakból is megnyitható.
-Fájl → Projekt letöltése a GitHubról… (ui/github_clone.py): a GitHubon lévő tárolók listája
-(GET /user/repos egy fine-grained tokennel – Administration: Read and write, hogy új tárolót is
-létrehozhasson; ui/github_api.py; a token
-~/.config/PyStudioMini/github_token, 0600), alapból csak ami a gépen még nincs (a meglévőket a
-projektmappák és szülőik almappáinak git remote-jaiból ismeri fel, máshogy elnevezett mappánál
-is). Kiválasztás → git clone --progress az SSH-címről a megszokott projektmappába (a
-legutóbbi projektek leggyakoribb szülőmappája, átállítható: github/clone_dir) → megnyitás.
-
-
-
-# A Pillanatkép gomb:
-
- (self.snapshot_button → do_snapshot()) egy gyors lokális commitot hoz létre a munkamappa aktuális változásaiból, külön commit-üzenet begépelése nélkül:   
-
-  - Ellenőrzés (git_panel.py): Megnézi, van-e egyáltalán módosított/új/törölt fájl a repóban (git_ops.changes(self.root)). Ha nincs, kiírja, hogy nincs mit       menteni.   
-  
-  - Mentés előtti visszahívás (before_git()): Ha van változás, meghívja a főablak before_git() callbackjét (például a nyitott szerkesztőfülek mentése miatt).   
-  - Minden változás színpadra állítása és commitolása (git_ops.snapshot(root)):   
-          - Lefuttatja a git add -A parancsot (tehát az összes változást és új fájlt is felveszi).   
-          - Egy időbélyeges commitot csinál WIP: pillanatkép ÉÉÉÉ-HH-NN ÓÓ:PP üzenettel (git commit -m ...).   
-          
-  - Visszajelzés és frissítés: Frissíti a panel nézetét (refresh()), és üzenettel jelzi, hogy elkészült a pillanatkép.
-
-
-
-# A kód felépítése – függvényleírások
-
-Ez a szakasz a PyStudio saját kódmagyarázójának is forrása: a szerkesztőben a `def` / `class`
-sorok végén a kék **ⓘ** jel azt jelenti, hogy itt (egy `###` címsor alatt) le van írva az adott
-függvény – kattintásra jobb oldalt megjelenik, Claude és tokenfogyasztás nélkül. Ahol nincs
-leírás, ott narancs **Ⓒ** jel van: azt Claude magyarázná el (az előfizetés keretéből, előtte rákérdez).
-A Claude-magyarázatok a projektbe kerülnek: `.pystudio/explain/<fájl>/<Osztály.függvény>.md`
-(commitolható – a többi gépen sem kell újra kérdezni). Ha a kód azóta változott, a régi
-magyarázat „⚠ elavult” jelzéssel látszik; Újra = friss. Beállítások → Claude → Kódmagyarázat → Hova mentse.
-
+<details markdown="1">
+<summary><b>Függvényleírások</b></summary>
 
 ## main.py – indítás
 
@@ -367,6 +419,9 @@ Eredmény: állapotsor-üzenet, ha volt teendő igénylő eset, összefoglaló a
 Projekt megnyitásakor (projektenként egyszer) csendes `git fetch` – csak SSH-s címnél és
 „használom” módban; hibát nem jelez. Utána a Szinkronizálás gomb mutatja a ↓ / ↑ számokat.
 
+### push_tags / delete_remote_tag
+A Tag nézet hálózati műveletei: `git push origin refs/tags/<név>`, illetve `--delete`. Felülírás nincs.
+
 ### do_fetch
 ⇣ Letöltés: `git fetch` a háttérben – megnézi, mi van a GitHubon; a helyi ágakhoz nem nyúl, csak
 a ↑ / ↓ számok frissülnek.
@@ -403,6 +458,28 @@ a tároló létrejöttekor a tálcán jelez és előre hozza az ablakot. Négy e
 ### _run_remote
 A hálózati git-műveletek futtatója (QProcess, háttérben): jelszót nem kér (`GIT_TERMINAL_PROMPT=0`,
 SSH BatchMode), így nem akad meg; a hibát érthető magyar tanáccsá alakítja (`explain_remote_error`).
+
+## ui/tag_panel.py – Tag nézet
+
+### TagPanel
+A tagek listája (szűrés, ág, GitHub-állapot), részletek, új tag, összehasonlítás, törlés. A hálózati
+részt a `GitPanel` végzi, így egyszerre egy GitHub-művelet fut.
+
+### TagBadgeDelegate
+A commitlista zöld tag-jelvényei; kattintásra a főablak `_show_tag` függvénye a Tag nézetre ugrik.
+
+## ui/git_tags.py – tag-műveletek
+
+### tags
+A helyi és a GitHubon lévő tagek együtt. Az ágat előbb az utótag (`-dev`) dönti el, különben az, hogy
+melyik ágon van rajta a commit (a main elöl).
+
+### fetch_args
+A `git fetch` paraméterei: az ágak mellett a GitHub tagjeit a `refs/pystudio/remote-tags/` alá írja
+(a git magától nem tartja nyilván, mi van fent). Csak helyben létezik, nem töltődik fel.
+
+### suggest_name
+Javasolt név: main → `v0.13.2`, más ág → `v0.13.2-dev`; a verziószám a megjelölt commit fájljaiból.
 
 ## ui/git_ops.py – git-műveletek
 
@@ -472,3 +549,4 @@ Beállítások → Claude → Kódmagyarázat → A magyarázat forrása szerint
 Egyetlen háttérszálon futtatja a jedi-t: egy névre mutatva megkeresi a definícióját, és visszaadja
 az aláírást, a docstringet (ha nincs, a definíció fölötti `#` megjegyzést) és a helyét.
 
+</details>

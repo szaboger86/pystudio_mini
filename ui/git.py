@@ -94,6 +94,7 @@ class GitWatcher(QObject):
     git add – akár a terminálból) és időnként magától is frissít."""
 
     info_changed = Signal(object)  # GitInfo vagy None (nem git repó)
+    tags_changed = Signal()  # új / törölt tag – a "git status" ezt nem mutatja
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -106,6 +107,11 @@ class GitWatcher(QObject):
         self._watcher = QFileSystemWatcher(self)
         self._watcher.directoryChanged.connect(self.schedule)
         self._watcher.fileChanged.connect(self.schedule)
+
+        self._tags_debounce = QTimer(self)
+        self._tags_debounce.setSingleShot(True)
+        self._tags_debounce.setInterval(300)
+        self._tags_debounce.timeout.connect(self.tags_changed)
 
         # Rövid késleltetés: egy git művelet sok fájlt ír egymás után
         self._debounce = QTimer(self)
@@ -134,7 +140,7 @@ class GitWatcher(QObject):
         ok, git_dir = run_git(self.root, "rev-parse", "--absolute-git-dir", timeout=5)
         if ok:
             git_dir = Path(git_dir)
-            watch = [git_dir, git_dir / "refs" / "heads", git_dir / "HEAD"]
+            watch = [git_dir, git_dir / "refs" / "heads", git_dir / "refs" / "tags", git_dir / "HEAD"]
             self._watcher.addPaths([str(p) for p in watch if p.exists()])
         if self._active:
             self._poll.start()
@@ -150,7 +156,9 @@ class GitWatcher(QObject):
         else:
             self._poll.stop()
 
-    def schedule(self, *_):
+    def schedule(self, path: str = "", *_):
+        if path.endswith("/refs/tags"):
+            self._tags_debounce.start()
         if self.root is not None:
             self._debounce.start()
 
@@ -190,6 +198,7 @@ class GitWatcher(QObject):
     def stop(self):
         self._poll.stop()
         self._debounce.stop()
+        self._tags_debounce.stop()
         if self._process is not None:
             self._process.blockSignals(True)
             self._process.kill()

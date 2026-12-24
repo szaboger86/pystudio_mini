@@ -66,7 +66,7 @@ class ActivityButton(QToolButton):
 
 class ProjectTreeWidget(QWidget):
     """Oldalsáv: fölül a projekt neve, alatta balra függőleges ikonsor (Mappanézet,
-    Git…), jobbra a kiválasztott nézet. A fájlfa az első nézet."""
+    Keresés | Git, Tag), jobbra a kiválasztott nézet. A fájlfa az első nézet."""
 
     file_activated = Signal(Path)
     view_changed = Signal(int)
@@ -154,6 +154,15 @@ class ProjectTreeWidget(QWidget):
         layout.addWidget(header)
         layout.addLayout(body, 1)
 
+    def add_separator(self) -> None:
+        """Elválasztó az ikonsorban: fölötte a helyi, alatta a gites nézetek."""
+        line = QFrame()
+        line.setObjectName("activitySeparator")
+        line.setFixedHeight(1)
+        self._activity_layout.insertSpacing(self._activity_layout.count() - 1, 4)
+        self._activity_layout.insertWidget(self._activity_layout.count() - 1, line)
+        self._activity_layout.insertSpacing(self._activity_layout.count() - 1, 4)
+
     def add_view(self, widget: QWidget, tooltip: str) -> QToolButton:
         """Új nézet az oldalsávba; a gomb ikonját a hívó állítja be (set_view_icon)."""
         index = self.views.addWidget(widget)
@@ -167,7 +176,7 @@ class ProjectTreeWidget(QWidget):
         button.setFixedSize(34, 34)
         button.clicked.connect(lambda: self.show_view(index))
         self._activity_group.addButton(button, index)
-        self._activity_layout.insertWidget(index, button)
+        self._activity_layout.insertWidget(self._activity_layout.count() - 1, button)  # a nyújtás elé
         if index == 0:
             button.setChecked(True)
         return button
@@ -186,6 +195,9 @@ class ProjectTreeWidget(QWidget):
         page = self.views.currentWidget()
         page_min = page.minimumSizeHint().width() if page is not None else 0
         return self.activity_bar.sizeHint().width() + max(0, page_min)
+
+    def view_index(self, widget: QWidget) -> int:
+        return self.views.indexOf(widget)
 
     def set_view_icon(self, index: int, icon) -> None:
         button = self._activity_group.button(index)

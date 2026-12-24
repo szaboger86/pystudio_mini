@@ -50,6 +50,7 @@ from ui import git_ops
 from ui.git_ops import FileChange
 from ui.legend_dialog import show_legend
 from ui.settings import diff_layout, git_tab_width
+from ui.shell_highlighter import ShellHighlighter, is_shell
 from ui.theme import color
 
 STATUS_NAMES = {
@@ -154,6 +155,8 @@ class SideBySide(QWidget):
             )
             column.addWidget(view)
             panes.addWidget(holder)
+        # Shell-szkriptek színezése (a set_texts kapcsolja be, a fájl neve / shebangje alapján)
+        self._highlighters = [ShellHighlighter(view.document()) for view in (self.left, self.right)]
         panes.setSizes([1, 1])
         layout.addWidget(panes, 1)
 
@@ -163,14 +166,19 @@ class SideBySide(QWidget):
             a.horizontalScrollBar().valueChanged.connect(b.horizontalScrollBar().setValue)
 
     def show_message(self, text: str) -> None:
+        for highlighter in self._highlighters:
+            highlighter.enabled = False
         self.left.setPlainText(text)
         self.right.setPlainText(text)
         self.info.setText("")
         self._change_rows = []
         self._update_buttons()
 
-    def set_texts(self, old: str | None, new: str | None, old_label: str, new_label: str) -> tuple[int, int]:
-        """Összehasonlítás kirajzolása; visszaadja: (hozzáadott, törölt) sorok száma."""
+    def set_texts(
+        self, old: str | None, new: str | None, old_label: str, new_label: str, path: str | Path = ""
+    ) -> tuple[int, int]:
+        """Összehasonlítás kirajzolása; visszaadja: (hozzáadott, törölt) sorok száma.
+        path: a fájl neve – ebből derül ki, kell-e színezés."""
         self.left_label.setText(old_label)
         self.right_label.setText(new_label)
         if (old and "\0" in old) or (new and "\0" in new):
@@ -184,6 +192,9 @@ class SideBySide(QWidget):
         def line(number: int | None, text: str) -> str:
             return f"{number:>{width}}  {text}" if number is not None else ""
 
+        for highlighter, text in zip(self._highlighters, (old, new)):
+            highlighter.enabled = is_shell(path, text or "")
+            highlighter.gutter = width + 2  # a line() sorszáma és a két szóköz
         self.left.setPlainText("\n".join(line(r[0], r[1]) for r in rows))
         self.right.setPlainText("\n".join(line(r[2], r[3]) for r in rows))
 
@@ -402,7 +413,7 @@ class ChangesView(QWidget):
         change = self._files[row]
         old, new = self._load(change)
         old_label = self._old_label + (f" – {change.old_path}" if change.old_path != change.path else "")
-        counts = self.side.set_texts(old, new, old_label, self._new_label)
+        counts = self.side.set_texts(old, new, old_label, self._new_label, change.path)
         self.file_list.item(row).setText(self._file_text(change, counts))
 
     def _summary_double_click(self, event) -> None:
