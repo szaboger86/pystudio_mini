@@ -58,6 +58,19 @@ class CommitInfo:
     when: str          # emberi formában: "2 órája"
     author: str
     refs: str          # ág- és címkenevek (pl. "HEAD -> dev, preview")
+    message: str = ""  # a teljes üzenet (cím + leírás)
+
+    @property
+    def title(self) -> str:
+        """Csak az üzenet első sora. (A subject – git %s – a leírást is hozzáfűzi, ha a
+        cím után nincs üres sor.)"""
+        lines = self.message.strip().splitlines()
+        return lines[0].strip() if lines else self.subject
+
+    @property
+    def description(self) -> str:
+        """Az üzenet a cím nélkül ("" = nincs leírás)."""
+        return "\n".join(self.message.strip().splitlines()[1:]).strip()
 
 
 def changes(root: Path) -> list[Change]:
@@ -126,6 +139,10 @@ def history(root: Path, limit: int = 200) -> list[CommitInfo]:
     return _log(root, f"-n{limit}")
 
 
+def commit_info(root: Path, sha: str) -> CommitInfo | None:
+    return next(iter(_log(root, "-n1", sha)), None)
+
+
 def commits_between(root: Path, base: str, tip: str, limit: int = 1000) -> list[CommitInfo]:
     """A tip-ben megvan, a base-ben nincs (git log base..tip) – a legújabb elöl.
     Pl. commits_between(root, "origin/dev", "dev") = ami csak helyben van (↑)."""
@@ -133,16 +150,17 @@ def commits_between(root: Path, base: str, tip: str, limit: int = 1000) -> list[
 
 
 def _log(root: Path, *args: str) -> list[CommitInfo]:
-    fmt = "%H%x1f%h%x1f%s%x1f%at%x1f%an%x1f%D"
+    # Az üzenet (%B) többsoros, ezért a commitokat "\x1e" választja el, nem a sorvég
+    fmt = "%x1e%H%x1f%h%x1f%s%x1f%at%x1f%an%x1f%D%x1f%B"
     # strip=False: a "\x1f" a Pythonban szóköznek számít, így a strip() levágná az utolsó
     # sor üres %D mezőjének elválasztóját – és vele eltűnne a legrégebbi commit
     ok, out = run_git(root, "log", *args, f"--format={fmt}", strip=False)
     if not ok:
         return []
     commits = []
-    for line in out.splitlines():
-        fields = line.split("\x1f")
-        if len(fields) == 6:
+    for record in out.split("\x1e"):
+        fields = record.split("\x1f", 6)
+        if len(fields) == 7:
             fields[3] = human_time(int(fields[3])) if fields[3].isdigit() else fields[3]
             commits.append(CommitInfo(*fields))
     return commits

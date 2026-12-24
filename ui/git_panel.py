@@ -19,6 +19,7 @@ utána, fájl megnyitása, állapotüzenet).
 from __future__ import annotations
 
 from collections.abc import Callable
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, Qt
@@ -49,17 +50,32 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ui import ai, git_ops, github_setup
+from ui import ai, git_ops, git_tags, github_setup
 from ui.commit_view import ChangesDialog, commit_content
 from ui.desktop import open_url
 from ui.git import is_valid_branch_name, local_branches
 from ui.merge_dialog import MergeDialog
 from ui.settings import remote_mode
+from ui.tag_panel import BADGES_ROLE, TagBadgeDelegate
 from ui.theme import color
 
 PATH_ROLE = Qt.ItemDataRole.UserRole
 SHA_ROLE = Qt.ItemDataRole.UserRole + 1
 STASH_ROLE = Qt.ItemDataRole.UserRole + 2
+
+
+def _commit_tooltip(info: git_ops.CommitInfo, tags: list[git_tags.TagInfo], max_lines: int = 25) -> str:
+    """Cím, leírás, majd rövid SHA, szerző és idő, végül a tagek üzenete – HTML, hogy a
+    hosszú sorok törjenek."""
+    parts = [f"<b>{escape(info.title)}</b>"]
+    lines = info.description.splitlines()
+    if len(lines) > max_lines:
+        lines = [*lines[:max_lines], "…"]
+    if lines:
+        parts.append("<br>".join(escape(line) for line in lines))
+    parts.append(f"<i>{escape(info.short)} – {escape(info.author)}, {escape(info.when)}</i>")
+    parts += [f"🏷 <b>{escape(tag.name)}</b> {escape(tag.title)}" for tag in tags]
+    return "".join(f"<p style='margin:4px 0'>{part}</p>" for part in parts)
 
 
 class GitPanel(QWidget):
@@ -82,6 +98,10 @@ class GitPanel(QWidget):
         self.ai_review: Callable[[str, str, str], None] = lambda _title, _prompt, _question: None
         # A szerkesztőben nyitott fájl útja a projekten belül (None: nincs / projekten kívül)
         self.current_file: Callable[[], str | None] = lambda: None
+        # Tag nézet (ui/tag_panel.py): új tag egy commitra, ugrás egy tagre, GitHub-állapot változott
+        self.new_tag: Callable[[str], None] = lambda _sha: None
+        self.show_tag: Callable[[str], None] = lambda _name: None
+        self.tags_changed: Callable[[], None] = lambda: None
         self._message_job: ai.ClaudeJob | None = None
         self._stale = True
 
@@ -243,6 +263,9 @@ class GitPanel(QWidget):
         self.history.setHeaderHidden(True)
         self.history.setRootIsDecorated(False)
         self.history.setColumnCount(2)
+        self._badge_delegate = TagBadgeDelegate(self.history)
+        self._badge_delegate.clicked.connect(lambda name: self.show_tag(name))
+        self.history.setItemDelegateForColumn(0, self._badge_delegate)
         # Az üzenet kapja a teljes maradék szélességet, az idő csak amennyi kell
         header = self.history.header()
         header.setStretchLastSection(False)
@@ -352,7 +375,7 @@ class GitPanel(QWidget):
         if remote is None or not github_setup.is_ssh_url(git_ops.remote_url(root, remote)):
             return
         self._auto_fetched = root
-        self._run_remote(["fetch", "--prune", remote], "ránézés a GitHubra…", lambda _ok, _out: None)
+        self._run_remote(git_tags.fetch_args(root, remote), "ránézés a GitHubra…", lambda _ok, _out: None)
 
     def mark_stale(self, branch: str | None = None):
         """A git állapota változott (a főablak GitWatcher-e jelzi)."""
@@ -431,12 +454,22 @@ class GitPanel(QWidget):
         # Commitok
         self.history.clear()
         self.history_label.setText(f"Commitok – {self.branch or 'leválasztott HEAD'}")
+        tags_by_commit: dict[str, list[git_tags.TagInfo]] = {}
+        for tag in git_tags.tags(root, with_branches=False):
+            if tag.state != git_tags.REMOTE_ONLY:
+                tags_by_commit.setdefault(tag.commit, []).append(tag)
         for info in git_ops.history(root):
-            refs = ", ".join(r.replace("HEAD -> ", "") for r in info.refs.split(", ") if r and r != "HEAD")
-            subject = f"[{refs}]  {info.subject}" if refs else info.subject
-            item = QTreeWidgetItem([subject, info.when])
+            # A tagek külön jelvényt kapnak, itt csak az ágnevek
+            refs = ", ".join(r.replace("HEAD -> ", "") for r in info.refs.split(", ")
+                             if r and r != "HEAD" and not r.startswith(("tag: ", "refs/")))
+            tags = tags_by_commit.get(info.sha, [])
+            # A listában csak a cím; a leírás rámutatásra (buboréksúgó)
+            item = QTreeWidgetItem([f"[{refs}]  {info.title}" if refs else info.title, info.when])
             item.setData(0, SHA_ROLE, info.sha)
-            item.setToolTip(0, f"{info.short} – {info.author}\n{info.subject}")
+            item.setData(0, BADGES_ROLE, [tag.name for tag in tags])
+            tip = _commit_tooltip(info, tags)
+            item.setToolTip(0, tip)
+            item.setToolTip(1, tip)
             if info.subject.startswith("WIP:"):
                 item.setForeground(0, color("placeholder"))
             self.history.addTopLevelItem(item)
@@ -514,6 +547,9 @@ class GitPanel(QWidget):
         # ⇅ Szinkronizálás: összesítve, mi menne le / fel (a legutóbbi letöltés szerint).
         # Ha a jelenlegi ág még nincs fent, ugyanez a gomb: ⇡ Feltöltés: <ág> (csak ez az ág).
         down, up = git_ops.sync_counts(git_ops.sync_plan(root, remote))
+        tag_states = [t.state for t in git_tags.tags(root, with_branches=False)]
+        down += tag_states.count(git_tags.REMOTE_ONLY)
+        up += tag_states.count(git_tags.LOCAL_ONLY)
         self._sync_pushes = current is not None and current not in on_remote
         font = self.sync_button.font()
         if self._sync_pushes:
@@ -526,12 +562,12 @@ class GitPanel(QWidget):
             self.sync_button.setText(f"⇅ Szinkronizálás {marks}".strip())
             font.setBold(bool(down))  # a GitHubon újabb van (pl. a másik gépről) → kiemelve
             tip = (
-                "Szinkronizálás a GitHubbal (a távoli tárolóval) – minden ág egyszerre:\n"
+                "Szinkronizálás a GitHubbal (a távoli tárolóval) – minden ág és tag egyszerre:\n"
             "ami a GitHubon újabb, lejön; ami itt újabb, felmegy.\n"
             "Előtte megnézheted, mi jönne le: ▾ → ⓘ ág – commitok megtekintése.\n"
                 "Felülírás nincs; ha egy ág mindkét helyen változott, rákérdez.\n"
                 + (f"Legutóbbi letöltés szerint: ↓ {down} lejönne, ↑ {up} felmenne." if (down or up)
-                   else "Legutóbbi letöltés szerint minden ág egyezik.")
+                   else "Legutóbbi letöltés szerint minden egyezik.")
             )
         self.sync_button.setFont(font)
         self.sync_button.setEnabled(mode == "on" and not busy)
@@ -554,6 +590,45 @@ class GitPanel(QWidget):
         if mode == "disabled":
             for button in (self.fetch_button, self.pull_button, self.push_button):
                 button.setToolTip("Beállítások → Git → GitHub: „Nem használom”")
+
+    @property
+    def busy(self) -> bool:
+        """Fut-e most hálózati (GitHub) művelet."""
+        return self._remote_job is not None
+
+    def push_tags(self, names: list[str]) -> None:
+        """Tagek feltöltése – felülírás nélkül. (A megerősítés a Tag nézetben van.)"""
+        root = self.root
+        remote = git_ops.remote_name(root) if root else None
+        if remote is None or not names:
+            return
+        if self.busy:
+            self.flash("Már fut egy GitHub-művelet – a tag a következő ⇅ Szinkronizálással megy fel")
+            return
+
+        def done(ok, out):
+            if ok:
+                git_tags.mark_pushed(root, names)
+                self.flash("Feltöltve a GitHubra: " + ", ".join(names))
+            else:
+                self._remote_failed("A tag feltöltése nem sikerült", out)
+
+        self._run_remote(["push", remote, *git_tags.push_refs(names)], "tagek feltöltése…", done)
+
+    def delete_remote_tag(self, name: str) -> None:
+        root = self.root
+        remote = git_ops.remote_name(root) if root else None
+        if remote is None or self.busy:
+            return
+
+        def done(ok, out):
+            if ok:
+                git_tags.mark_deleted(root, name)
+                self.flash(f"Törölve a GitHubról: {name}")
+            else:
+                self._remote_failed("Törlés a GitHubról nem sikerült", out)
+
+        self._run_remote(["push", remote, "--delete", f"refs/tags/{name}"], "tag törlése…", done)
 
     def _run_remote(self, args: list[str], busy_text: str, done) -> None:
         """Hálózati git-művelet a háttérben (a felület nem akad meg); done(ok, kimenet)."""
@@ -592,6 +667,7 @@ class GitPanel(QWidget):
             self.remote_busy(None)  # ha a done újabb műveletet indít, az újra bekapcsolja
             done(code == 0, output)
             self.refresh()
+            self.tags_changed()
 
         process.finished.connect(finished)
         self._remote_job = process
@@ -660,8 +736,16 @@ class GitPanel(QWidget):
                 act = menu.addAction(f"ⓘ  {item.branch}: {marks} – commitok megtekintése…")
                 act.setToolTip("Commitonként, az előtte / utána állapottal – csak megmutatja, semmit nem tölt le")
                 act.triggered.connect(lambda _c=False, b=item.branch, r=remote: self._compare_branch(r, b))
+            tags = git_tags.tags(root, with_branches=False)
+            for state, text in ((git_tags.REMOTE_ONLY, "lejönne"), (git_tags.LOCAL_ONLY, "felmenne")):
+                names = [t.name for t in tags if t.state == state]
+                if names:
+                    more = f" … (+{len(names) - 3})" if len(names) > 3 else ""
+                    act = menu.addAction(f"    🏷 {len(names)} tag {text}: {', '.join(names[:3])}{more}")
+                    act.setToolTip("\n".join(names))
+                    items.append(act)
             if not items:
-                none = menu.addAction("    Nincs eltérés – minden ág egyezik (a legutóbbi letöltés szerint)")
+                none = menu.addAction("    Nincs eltérés – minden ág és tag egyezik (a legutóbbi letöltés szerint)")
                 none.setEnabled(False)
             menu.addSeparator()
         menu.addActions([self.fetch_button, self.pull_button, self.push_button])
@@ -697,7 +781,7 @@ class GitPanel(QWidget):
                     return
             self._sync_after_fetch(root, remote)
 
-        self._run_remote(["fetch", "--prune", remote], "szinkronizálás: letöltés…", fetched)
+        self._run_remote(git_tags.fetch_args(root, remote), "szinkronizálás: letöltés…", fetched)
 
     def _sync_after_fetch(self, root: Path, remote: str) -> None:
         current = self.branch
@@ -757,25 +841,44 @@ class GitPanel(QWidget):
         if current_changed:
             self.after_change("Szinkronizálás: a jelenlegi ág frissült")
 
+        # Tagek: a csak fent lévők lejönnek, a csak itt lévők az ágakkal együtt mennek fel.
+        # Ha ugyanaz a név két commitra mutat, egyik oldalt sem írja felül – csak jelzi.
+        tags = git_tags.tags(root, with_branches=False)
+        brought = []
+        for tag in tags:
+            if tag.state == git_tags.REMOTE_ONLY:
+                ok, out = git_tags.add_from_remote(root, tag.name)
+                if ok:
+                    brought.append(tag.name)
+                else:
+                    problems.append(f"{tag.name} tag: nem sikerült lehozni – {out}")
+            elif tag.state == git_tags.DIFFERENT:
+                problems.append(f"{tag.name} tag: itt és a GitHubon más commitra mutat – a Tag nézetben töröld "
+                                "a rosszat")
+        if brought:
+            done.append("↓ tag: " + ", ".join(brought))
+        new_tags = [t.name for t in tags if t.state == git_tags.LOCAL_ONLY]
+
         # Feltöltés: minden ág, amin itt van új (az előző lépések után újraszámolva) – egy push
         to_push = [i.branch for i in git_ops.sync_plan(root, remote) if i.action in ("push", "new_local")]
-        if not to_push:
+        if not to_push and not new_tags:
             self._sync_report(done, problems)
             return
 
         def pushed(ok, out):
             if ok:
-                done.append("↑ feltöltve: " + ", ".join(to_push))
+                git_tags.mark_pushed(root, new_tags)
+                done.append("↑ feltöltve: " + ", ".join(to_push + new_tags))
             else:
                 problems.append((git_ops.explain_remote_error(out) or "A feltöltés nem sikerült.") + "\n" + out)
             self._sync_report(done, problems)
 
-        self._run_remote(["push", "-u", remote, *to_push], "szinkronizálás: feltöltés…", pushed)
+        self._run_remote(["push", "-u", remote, *to_push, *git_tags.push_refs(new_tags)], "szinkronizálás: feltöltés…", pushed)
 
     def _sync_report(self, done: list[str], problems: list[str]) -> None:
         if not problems:
             self.flash("⇅ Szinkronizálva – " + "; ".join(done) if done
-                       else "⇅ Minden ág egyezik a GitHubbal ✔")
+                       else "⇅ Minden ág és tag egyezik a GitHubbal ✔")
             return
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Warning)
@@ -786,7 +889,8 @@ class GitPanel(QWidget):
         box.exec()
 
     def do_fetch(self) -> None:
-        remote = git_ops.remote_name(self.root) if self.root else None
+        root = self.root
+        remote = git_ops.remote_name(root) if root else None
         if remote is None:
             return
 
@@ -796,7 +900,7 @@ class GitPanel(QWidget):
             else:
                 self._remote_failed("Letöltés nem sikerült", out)
 
-        self._run_remote(["fetch", "--prune", remote], "letöltés…", done)
+        self._run_remote(git_tags.fetch_args(root, remote), "letöltés…", done)
 
     def do_pull(self) -> None:
         """Frissítés: letöltés, majd ha csak fent van új → a helyi ág előrelép; ha mindkét
@@ -831,7 +935,7 @@ class GitPanel(QWidget):
             state_text, out = git_ops.merge_remote(root, ref, branch)
             self._handle_operation_result(state_text, out, f"Frissítve és beolvasztva: {ref} → {branch}")
 
-        self._run_remote(["fetch", "--prune", remote], "frissítés: letöltés…", fetched)
+        self._run_remote(git_tags.fetch_args(root, remote), "frissítés: letöltés…", fetched)
 
     def do_push(self) -> None:
         """Feltöltés: csak felülírás nélkül (nincs force push); előtte rákérdez."""
@@ -1421,6 +1525,7 @@ class GitPanel(QWidget):
         menu.addSeparator()
         menu.addAction("Commit visszavonása (új commitban)").triggered.connect(lambda: self._revert(sha))
         menu.addAction("Új ág innen…").triggered.connect(lambda: self._branch_here(sha))
+        menu.addAction("Tag ide…").triggered.connect(lambda: self.new_tag(sha))
         menu.addSeparator()
         menu.addAction(f"Visszaállás erre az állapotra ({short})…").triggered.connect(
             lambda: self._reset(sha)

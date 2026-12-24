@@ -55,13 +55,36 @@ törölje”** (alapból kikapcsolva): a kijelöltek GitHubon lévő párját is
   vár **helyi** áthozásra (a GitHubhoz nem nyúl; a már átvitt másolatok, az összefésülő és a
   csak verziót módosító commitok nem számítanak bele);
   **Áthozás**: egy másik ág commitjainak átvétele (merge).
-- **Commitok**: dupla klikk = megtekintés; jobb klikk: fájl visszaállítása, visszavonás
+- **Commitok**: a listában a címük (előtte zöld jelvényként a tagek), a leírás rámutatva; dupla klikk = megtekintés; jobb klikk: fájl visszaállítása, visszavonás
   új commitban, új ág innen, visszaállás (előtte mentő ág: `mentes/<ág>-<idő>`).
+
+## Tagek (bal ikonsor → Tag)
+
+A **tag** egy commit állandó neve, pl. egy kiadott verzióé. Az ág továbblép a következő
+committal, a tag a helyén marad – így később is pontosan megtalálható, mi volt a 0.13.2.
+
+**Elnevezés:** egy név csak egy commitra mutathat, ezért ágonként más: a main tagje
+`v0.13.2`, a többié utótagos: `v0.13.2-dev`, `v0.13.2-preview`. Az *Új tag* ablak ezt
+magától ajánlja (a verziószám az `app_version.py`, `version_info.py` vagy `pyproject.toml`
+fájlból jön); átírható.
+
+- **+ Új tag…**: a jelenlegi ág utolsó commitját jelöli meg, üzenettel (`git tag -a`).
+  Régebbi commithoz: Git nézet → *Commitok* → jobb klikk → **Tag ide…**
+- **Lista**: név, ág, dátum és a GitHub-állapot: `✓` fent van, `⇡` csak itt, `⇣` csak a
+  GitHubon, `⚠` ugyanaz a név a két helyen más commitra mutat. Szűrhető névre, üzenetre, ágra.
+- **Dupla klikk**: a commit változásai. **Jobb klikk**: összehasonlítás az ág előző
+  tagjével (mi változott két verzió között), új ág innen, törlés.
+- **⇡ Feltöltés (n)**: csak a tagek; a **⇅ Szinkronizálás** is felviszi és lehozza őket.
+- **Törlés**: csak a jelölés tűnik el, a commit megmarad. A GitHubról külön pipára törli.
+  Ha a másik gépen is megvan a tag, ott is töröld, különben az a gép újra feltölti.
+
+A Git nézet commitlistájában a tag **zöld jelvény** a cím előtt; rákattintva a Tag nézetre
+ugrik. `⚠` esetén a program egyik oldalt sem írja felül: töröld azt, amelyik rossz.
 
 ## GitHub
 
 Ha a projektnek van távoli tárolója, a fő gomb a **⇅ Szinkronizálás**: a projekt
-**minden ágát** egyszerre hozza egyformára a GitHubbal – nem kell áganként feltölteni.
+**minden ágát és tagjét** egyszerre hozza egyformára a GitHubbal – nem kell áganként feltölteni.
 
 - ami a GitHubon újabb (pl. a másik gépen dolgoztál), lejön – minden ágon;
 - ami csak a GitHubon van (új ág), annak létrejön a helyi párja;
