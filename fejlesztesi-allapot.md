@@ -13,7 +13,7 @@ LOQ) között is ott folytatható a munka, ahol abbahagytad – GitHubon kereszt
 
 ## Szerkesztő
 
-- Szintaxiskiemelés (Python, Markdown), Breeze sötét / világos téma
+- Szintaxiskiemelés (Python, Markdown, CSS / QSS, shell), Breeze sötét / világos téma
 - Kódkiegészítés és súgó rámutatáskor (jedi), zárójel-párosítás, minimap
 - Keresés / csere (fájlban és a projektben), ugrás sorra
 - Tab-beállítás, láthatatlan karakterek, nagyítás (Ctrl+görgő)

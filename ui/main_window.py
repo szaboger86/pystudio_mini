@@ -18,6 +18,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QSizePolicy,
     QSplitter,
+    QStackedWidget,
     QTabWidget,
     QToolBar,
     QToolButton,
@@ -62,6 +64,7 @@ from ui.color_scheme import themed_icon
 from ui.conflict_bar import ConflictBar
 from ui.desktop import open_path, show_in_folder
 from ui.editor import CodeEditor
+from ui.exit_dialogs import CANCEL, DISCARD, UnsavedOnExitDialog, UploadOnExitDialog
 from ui.explain import ExplainPanel
 from ui.git import (
     GIT,
@@ -473,6 +476,8 @@ class MiniIDE(QMainWindow):
         self.editor_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.editor_splitter.addWidget(editor_box)
         self.editor_splitter.addWidget(self.preview)
+        # Az előnézet a szerkesztővel egy magasságban kezdődjön, ne a fülsor mellett
+        self.preview.align_top_to(self.tabs.findChild(QStackedWidget, "qt_tabwidget_stackedwidget"))
         # Magyarázat (Claude) – az Előnézet mellett; a def sorok ⓘ jele nyitja meg
         self.explain_panel = ExplainPanel()
         self.explain_panel.close_requested.connect(self.explain_panel.hide)
@@ -480,6 +485,7 @@ class MiniIDE(QMainWindow):
         self.explain_panel.hide()
         self.editor_splitter.addWidget(self.explain_panel)
         self.editor_splitter.setCollapsible(0, False)
+        self.editor_splitter.setCollapsible(1, False)  # az Előnézet ne tűnhessen el 0 szélességgel
         self.editor_splitter.setSizes([600, 400])
 
         self.terminal = TerminalWidget()
@@ -848,7 +854,7 @@ class MiniIDE(QMainWindow):
             (self.view_ruff_action, view_prefs.RUFF, None),
             (self.view_lens_action, view_prefs.ERROR_LENS, None),
             (self.view_hover_action, view_prefs.HOVER, None),
-            (self.preview_action, view_prefs.PREVIEW, self.preview.setVisible),
+            (self.preview_action, view_prefs.PREVIEW, self._show_preview),
             (self.view_claude_action, view_prefs.CLAUDE_PANEL, self._show_claude_panel),
             (self.view_minimap_action, view_prefs.MINIMAP, None),
             (self.view_git_gutter_action, view_prefs.GIT_GUTTER, None),
@@ -891,8 +897,38 @@ class MiniIDE(QMainWindow):
             if editor is not None:
                 editor.setFocus()
 
-    def _set_preview_visible(self, on: bool):
+    def _share_side_panels(self):
+        """A szerkesztő 55%, a jobb oldali panelek (Előnézet, Magyarázat) osztoznak a többin."""
+        splitter = self.editor_splitter
+        total = sum(splitter.sizes())
+        side = [i for i in range(1, splitter.count()) if splitter.widget(i).isVisible()]
+        if not side:
+            return
+        splitter.setSizes([int(total * 0.55)] + [
+            int(total * 0.45 / len(side)) if i in side else 0 for i in range(1, splitter.count())
+        ])
+
+    def _show_preview(self, on: bool):
         self.preview.setVisible(on)
+        if not on:
+            return
+        if self.isVisible():
+            self._fit_preview()
+        else:
+            # Induláskor az ablak még nem kapta meg a végleges méretét – utána számolunk
+            QTimer.singleShot(0, self._fit_preview)
+
+    def _fit_preview(self):
+        """Ha az előnézetnek nincs használható mentett szélessége (rejtve 0-ra állt, így
+        a minimumára ugrana), kapjon rendes helyet; a beállított szélesség megmarad."""
+        if not self.preview.isVisible():
+            return
+        self.editor_splitter.refresh()  # a most megjelent panel szélessége már most számolódjon ki
+        if self.editor_splitter.sizes()[1] <= self.preview.minimumWidth():
+            self._share_side_panels()
+
+    def _set_preview_visible(self, on: bool):
+        self._show_preview(on)
         view_prefs.set_enabled(view_prefs.PREVIEW, on)
         self._update_preview_source()
 
@@ -3063,6 +3099,7 @@ class MiniIDE(QMainWindow):
     # ------------------------------------------------------------ Munkamenet
 
     _quitting = False
+    _quit_states: ClassVar[list[dict]] = []
 
     def session_state(self) -> dict:
         """Ennek az ablaknak a visszaállítható állapota (ui/session.py)."""
@@ -3124,9 +3161,11 @@ class MiniIDE(QMainWindow):
                 target.close()
 
     @staticmethod
-    def quit_all() -> None:
-        """Fájl → Kilépés: minden ablak bezárása; mindegyik visszajön induláskor."""
-        states = [window.session_state() for window in _windows]
+    def quit_all(states: list[dict] | None = None) -> None:
+        """Fájl → Kilépés: minden ablak bezárása; mindegyik visszajön induláskor.
+        states: kilépéskori feltöltés után (az addigra bezárt ablakok állapota is megmarad)."""
+        states = states if states is not None else [window.session_state() for window in _windows]
+        MiniIDE._quit_states = states
         MiniIDE._quitting = True
         try:
             # Másolaton megyünk végig: a bezárt ablak kikerül a _windows listából
@@ -3185,13 +3224,7 @@ class MiniIDE(QMainWindow):
         name, source = symbol
         if not self.explain_panel.isVisible():
             self.explain_panel.show()
-            # A szerkesztő 55%, a jobb oldali panelek (Előnézet, Magyarázat) osztoznak a többin
-            splitter = self.editor_splitter
-            total = sum(splitter.sizes())
-            side = [i for i in range(1, splitter.count()) if splitter.widget(i).isVisible()]
-            splitter.setSizes([int(total * 0.55)] + [
-                int(total * 0.45 / len(side)) if i in side else 0 for i in range(1, splitter.count())
-            ])
+            self._share_side_panels()
         inside = self.project_root is not None and is_within(editor.file_path, self.project_root)
         label = self._relative(editor.file_path) if self.project_root else editor.file_path.name
         qualname = explain.qualified_name(editor.toPlainText(), line)
@@ -3206,12 +3239,7 @@ class MiniIDE(QMainWindow):
     def _show_ai_panel(self):
         if not self.explain_panel.isVisible():
             self.explain_panel.show()
-            splitter = self.editor_splitter
-            total = sum(splitter.sizes())
-            side = [i for i in range(1, splitter.count()) if splitter.widget(i).isVisible()]
-            splitter.setSizes([int(total * 0.55)] + [
-                int(total * 0.45 / len(side)) if i in side else 0 for i in range(1, splitter.count())
-            ])
+            self._share_side_panels()
 
     def explain_problem(self, path: Path, diag: dict):
         """✨ Mit jelent? – a Ruff- / Python-hiba magyarázata a környező kód alapján."""
@@ -3349,12 +3377,92 @@ class MiniIDE(QMainWindow):
                 editor.replace_text(backup.text)
                 editor.is_dirty = True
 
-    def closeEvent(self, event):
-        # Bezárás előtt minden nem mentett fülre rákérdezünk
-        for i in range(self.tabs.count()):
-            if not self._confirm_discard(i):
-                event.ignore()
+    _uploading_on_exit = False
+
+    def _confirm_close(self) -> bool:
+        """Kilépés előtti kérdések (ui/exit_dialogs.py). True = az ablak most bezárható;
+        False = marad (Mégse, mentési hiba, vagy feltölt a háttérben, és utána maga zár be)."""
+        dirty = [w for w in map(self.tabs.widget, range(self.tabs.count()))
+                 if isinstance(w, CodeEditor) and w.is_dirty]
+        if not dirty:
+            return True
+        dialog = UnsavedOnExitDialog(self, [self._relative(e.file_path) for e in dirty])
+        dialog.exec()
+        if dialog.choice == CANCEL:
+            return False
+        if dialog.choice == DISCARD:
+            return True
+        for editor in dirty:
+            self.tabs.setCurrentWidget(editor)
+            if not self.save_editor(editor):
+                return False
+        return not self._upload_on_exit([e.file_path for e in dirty])
+
+    def _upload_on_exit(self, saved: list[Path]) -> bool:
+        """Mentés után: commit + feltöltés (git push), ha kéri. True = a feltöltés elindult,
+        a végén az ablak magától bezárul (Fájl → Kilépésnél a többi is)."""
+        panel = self.git_panel
+        root, branch = panel.root, panel.branch
+        if root is None or not branch or git_ops.operation(root) or panel._remote_job is not None:
+            return False
+        remote = git_ops.remote_name(root)
+        if remote is None:
+            return False
+        root = Path(root).resolve()
+        changed = [c.path for c in git_ops.changes(root)]
+        paths = [p.relative_to(root).as_posix() for p in saved if is_within(p, root)]
+        paths = [p for p in paths if p in changed]
+        if not paths:
+            return False
+        dialog = UploadOnExitDialog(self, branch, git_ops.remote_url(root, remote) or remote,
+                                    paths, len(changed) - len(paths))
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        ok, out = git_ops.commit(root, dialog.title(), paths)
+        if not ok:
+            QMessageBox.warning(self, "A commit nem sikerült",
+                                f"{out}\n\nA fájlok mentve vannak; feltöltés nélkül lépek ki.")
+            return False
+        quitting = MiniIDE._quitting
+        states = list(MiniIDE._quit_states)
+
+        def finish():
+            self._uploading_on_exit = False
+            if quitting:
+                MiniIDE.quit_all(states)
+            else:
+                self.close()
+
+        def done(pushed: bool, output: str):
+            if pushed:
+                finish()
                 return
+            panel._remote_failed("A feltöltés nem sikerült", output)
+            reply = QMessageBox.question(
+                self, "Kilépés feltöltés nélkül?",
+                "A commit itt megvan, csak a feltöltés maradt el – később a Git panel "
+                "Szinkronizálás / Feltöltés gombjával felteheted.\n\nKilépsz most?",
+            )
+            self._uploading_on_exit = False
+            if reply == QMessageBox.StandardButton.Yes:
+                finish()
+
+        args = ["push"] + ([] if git_ops.has_upstream(root, branch) else ["-u"]) + [remote, branch]
+        self._uploading_on_exit = True
+        panel._run_remote(args, f"feltöltés ({branch}), utána kilépés…", done)
+        self._flash(f"Commit kész, feltöltés a GitHubra ({branch}) – utána kilép")
+        return True
+
+    def closeEvent(self, event):
+        if self._uploading_on_exit:
+            # A git push még fut: bezáráskor megszakadna – a végén magától kilép
+            self._flash("Feltöltés folyamatban – a végén magától kilép")
+            event.ignore()
+            return
+        # Bezárás előtt a nem mentett fülekre rákérdezünk (mentés esetén a feltöltésre is)
+        if not self._confirm_close():
+            event.ignore()
+            return
         # Az utolsó ablak bezárásakor ennek az állapota jön vissza induláskor
         # (Fájl → Kilépésnél a quit_all már mindegyik ablakét elmentette)
         if not MiniIDE._quitting and _windows == [self]:

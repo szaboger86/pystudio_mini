@@ -106,7 +106,7 @@ class LocalHistoryDialog(QDialog):
             return
         current = self.editor.toPlainText()
         self.side.set_texts(old, current, f"Ez a változat ({local_history.describe_time(entry.time)})",
-                            "Jelenlegi (szerkesztőben)")
+                            "Jelenlegi (szerkesztőben)", self.editor.file_path)
         self.restore_button.setEnabled(old != current)
 
     def _restore(self) -> None:
