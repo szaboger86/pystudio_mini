@@ -17,7 +17,7 @@
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QPoint, QTimer, QUrl, Signal
 from PySide6.QtGui import QTextDocument
 from PySide6.QtWidgets import QLabel, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget
 
@@ -141,13 +141,17 @@ if HAS_WEBENGINE:
 class PreviewPanel(QWidget):
     """Az aktuális szerkesztő Markdown / HTML tartalmának élő előnézete."""
 
+    MIN_WIDTH = 240
+
     file_link_clicked = Signal(Path)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("previewPanel")
+        self.setMinimumWidth(self.MIN_WIDTH)
         self._editor = None
         self._pending_scroll = None
+        self._align_area = None
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -181,7 +185,34 @@ class PreviewPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.stack)
 
+        if HAS_WEBENGINE:
+            # A böngészőmotor felülete az első betöltéskor jön létre. Ha ez már a látható
+            # ablakban történne, a Qt az egész ablakot újra létrehozná (eltűnik és újra
+            # megnyílik) – ezért egy üres oldalt még az ablak megjelenése előtt betöltünk.
+            self.view.setHtml("")
+
         theme_signals.changed.connect(self.refresh)
+
+    # ----------------------------------------------------------- igazítás
+
+    def align_top_to(self, area: QWidget) -> None:
+        """A tartalom az area (a fülek alatti szerkesztőterület) tetejénél kezdődjön,
+        ne a fülsor mellett. Követi a fülsor magasságát és az ütközéssáv megjelenését is."""
+        self._align_area = area
+        area.installEventFilter(self)
+        self._align_top()
+
+    def eventFilter(self, watched, event):
+        if watched is self._align_area and event.type() in (QEvent.Type.Move, QEvent.Type.Resize):
+            self._align_top()
+        return super().eventFilter(watched, event)
+
+    def _align_top(self):
+        host = self.parentWidget()
+        if self._align_area is None or host is None or not host.isAncestorOf(self._align_area):
+            return
+        top = max(0, self._align_area.mapTo(host, QPoint(0, 0)).y())
+        self.layout().setContentsMargins(0, top, 0, 0)
 
     # ------------------------------------------------------------ követés
 

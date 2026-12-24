@@ -55,7 +55,7 @@ törölje”** (alapból kikapcsolva): a kijelöltek GitHubon lévő párját is
   vár **helyi** áthozásra (a GitHubhoz nem nyúl; a már átvitt másolatok, az összefésülő és a
   csak verziót módosító commitok nem számítanak bele);
   **Áthozás**: egy másik ág commitjainak átvétele (merge).
-- **Commitok**: dupla klikk = megtekintés; jobb klikk: fájl visszaállítása, visszavonás
+- **Commitok**: a listában a címük, a leírás rámutatva; dupla klikk = megtekintés; jobb klikk: fájl visszaállítása, visszavonás
   új commitban, új ág innen, visszaállás (előtte mentő ág: `mentes/<ág>-<idő>`).
 
 ## GitHub
