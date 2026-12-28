@@ -2644,7 +2644,20 @@ class MiniIDE(QMainWindow):
         """Ágváltás. A nem commitolt változások kezelése a Beállítások → Git szerint:
         vscode (alap) / ask / autostash – a fogalmakat lásd: ui/git_ops.py."""
         root = self.git.root
-        if root is None or not self._save_all_before_git():
+        if root is None:
+            return
+        other = git_ops.worktree_using(root, branch)
+        if other is not None:
+            QMessageBox.warning(
+                self, "Ágváltás nem sikerült",
+                f"A(z) <b>{branch}</b> ág már ki van véve egy másik munkamappában "
+                f"(git worktree):<br><br><code>{other}</code><br><br>"
+                "A git egy ágat egyszerre csak egy helyen enged használni. Ha arra a mappára "
+                "már nincs szükség, töröld így, és utána át tudsz váltani:<br><br>"
+                f"<code>git worktree remove \"{other}\"</code>",
+            )
+            return
+        if not self._save_all_before_git():
             return
         current = (self.git.info.branch if self.git.info else None) or "HEAD"
         dirty = len(git_ops.changes(root))

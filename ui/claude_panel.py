@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -27,6 +28,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import (
+    QFileSystemWatcher,
     QObject,
     QProcess,
     QRectF,
@@ -64,7 +66,8 @@ from PySide6.QtWidgets import (
 )
 
 from app_version import APP_ID
-from ui import ai, app_log, claude_account, explain
+from ui import ai, app_log, claude_account, claude_history, explain
+from ui.git_ops import human_time
 from ui.theme import theme_signals
 
 SYSTEM_PROMPT = (
@@ -76,7 +79,9 @@ SYSTEM_PROMPT = (
 # (érték, felirat, súgó, ikonjel) – az érték a --permission-mode kapcsoló
 MODES = (
     ("default", "Engedélyt kér", "Fájlírás, parancs futtatása előtt rákérdez (ajánlott).", "?"),
-    ("acceptEdits", "Szerkeszthet", "A projekt fájljait kérdés nélkül szerkesztheti; parancs futtatása előtt kérdez.", "✎"),
+    ("acceptEdits", "Szerkeszthet",
+     "A projektben kérdés nélkül szerkeszt és parancsot futtat; csak kockázatos lépésnél kérdez "
+     "(push, törlés, sudo, telepítés, projekten kívüli fájl, MCP-eszköz).", "✎"),
     ("plan", "Csak tervez", "Csak olvas és tervet készít – semmit nem módosít.", "☰"),
 )
 # (érték, felirat, ikonjel) – üres érték: a Claude Code saját alapértelmezett modellje
@@ -134,6 +139,48 @@ DIRTY_TAB_MODES = {
 }
 
 
+# A „Mindig” gomb hatóköre – az engedélyszabály hová kerüljön
+ALWAYS_SCOPES = {
+    "project": ("Ebben a projektben (alapértelmezett)",
+                "A szabály a projekt .claude/settings.local.json fájljába kerül, így a következő "
+                "beszélgetésekben sem kérdez rá újra. Ez a fájl a te gépedre szól, nem kerül gitbe."),
+    "session": ("Csak ebben a beszélgetésben",
+                "Új beszélgetésnél (vagy a PyStudio újraindítása után) ugyanarra újra rákérdez."),
+}
+
+
+# „Szerkeszthet” módban ezekre a parancsokra mégis rákérdez (a többit a panel engedélyezi)
+RISKY_COMMANDS = re.compile(
+    r"""
+    \bgit\s+(push|reset\s+--hard|clean|filter-branch|update-ref|reflog\s+expire)\b
+    | \bgit\s+branch\s+-[a-zA-Z]*D | \bgit\s+(checkout|restore)\s+(--\s|\.) | \bgit\s+stash\s+(drop|clear)\b
+    | \bgh\s | \brm\s+-[a-zA-Z]*[rf] | \b(sudo|pkexec|su|doas)\b | \b(dd|mkfs\S*|shred|wipefs)\b
+    | \b(chmod|chown)\s+-[a-zA-Z]*R | \b(apt|apt-get|dpkg|snap|flatpak)\s+(install|remove|purge|-i|-r)
+    | \bpip3?\s+(install|uninstall) | \b(curl|wget)\b[^|]*\|\s*(ba|z)?sh\b
+    | \b(shutdown|reboot|poweroff|systemctl|kill|pkill|killall)\b | >\s*/dev/(sd|nvme)
+    """,
+    re.VERBOSE,
+)
+
+
+def needs_question(tool: str, data: dict, root: Path | None) -> bool:
+    """„Szerkeszthet” módban: True, ha erre a kérésre mégis rá kell kérdezni."""
+    if tool.startswith("mcp__"):
+        return True  # külső szolgáltatás (pl. Drive megosztás) – mindig kérdez
+    if tool == "Bash":
+        return bool(RISKY_COMMANDS.search(str(data.get("command", ""))))
+    path = data.get("file_path") or data.get("notebook_path")
+    if tool in EDIT_TOOLS and path:
+        if root is None:
+            return True
+        try:
+            Path(path).resolve().relative_to(root)
+        except ValueError:
+            return True  # projekten kívüli fájl
+        return False
+    return False
+
+
 class _Prefs(QObject):
     changed = Signal(str)  # a megváltozott kulcs: mode / model / instructions / dirty_tab
 
@@ -160,6 +207,11 @@ def dirty_tab_mode() -> str:
     return value if value in DIRTY_TAB_MODES else "notify"
 
 
+def always_scope() -> str:
+    value = str(_settings().value("claude_panel/always_scope", "project"))
+    return value if value in ALWAYS_SCOPES else "project"
+
+
 def set_pref(key: str, value: str) -> None:
     _settings().setValue(f"claude_panel/{key}", value)
     prefs.changed.emit(key)
@@ -168,6 +220,35 @@ def set_pref(key: str, value: str) -> None:
 def system_prompt() -> str:
     extra = instructions()
     return SYSTEM_PROMPT + (f"\n\nA felhasználó saját utasítása:\n{extra}" if extra else "")
+
+
+# ------------------------------------------------------------------ hibás beállításfájl
+
+
+def settings_files(root: Path | None) -> list[Path]:
+    """A Claude Code beállításfájljai, amiket a panel folyamata is beolvas."""
+    files = [Path.home() / ".claude" / "settings.json"]
+    if root is not None:
+        files += [root / ".claude" / "settings.json", root / ".claude" / "settings.local.json"]
+    return files
+
+
+def settings_problems(root: Path | None) -> list[tuple[Path, int, int, str]]:
+    """Hibás JSON-ú beállításfájlok: (út, sor, oszlop, hiba). A Claude Code az ilyen fájlt
+    egészében kihagyja – a terminálban rákérdez, a panelen (claude -p) szó nélkül."""
+    problems = []
+    for path in settings_files(root):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if not text.strip():
+            continue
+        try:
+            json.loads(text)
+        except json.JSONDecodeError as exc:
+            problems.append((path, exc.lineno, exc.colno, exc.msg))
+    return problems
 
 
 # ------------------------------------------------------------------ folyamat
@@ -460,6 +541,7 @@ class ClaudePanel(QFrame):
         self._context_used = 0  # tokenek az utolsó válasz után
         self._context_window = 0  # a modell kontextusablaka (a result → modelUsage-ből)
         self._model = ""
+        self._unsaved = False  # van-e a beszélgetésben az előzményekbe még el nem mentett rész
         # five_hour / seven_day → {utilization, resetsAt} – a fiókhoz tartozik, ezért megőrizzük
         self._limits: dict[str, dict] = self._saved_limits()
 
@@ -489,13 +571,25 @@ class ClaudePanel(QFrame):
         title = QLabel("✨ Claude Code")
         title.setStyleSheet("font-weight: bold;")
         top.addWidget(title)
-        self.project_label = QLabel()
-        self.project_label.setStyleSheet("color: palette(mid);")
-        self.project_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        top.addWidget(self.project_label, 1)
+        # A cím melletti rész a beszélgetésváltó: az aktuális beszélgetés címe ▾ –
+        # kattintásra a projekt korábbi beszélgetései (ui/claude_history.py)
+        # (QPushButton: a QToolButton nem igazítja balra a feliratot)
+        self.chat_button = QPushButton()
+        self.chat_button.setFlat(True)
+        self.chat_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.chat_button.setStyleSheet(
+            "QPushButton { text-align: left; padding: 2px 6px; }"
+            " QPushButton::menu-indicator { image: none; width: 0; }"
+        )
+        self.history_menu = QMenu(self.chat_button)
+        self.history_menu.setToolTipsVisible(True)
+        self.history_menu.aboutToShow.connect(self._fill_history_menu)
+        self.chat_button.setMenu(self.history_menu)
+        self._session_info = ""  # munkamappa / modell a súgóhoz
+        top.addWidget(self.chat_button, 1)
         self.new_button = QToolButton()
         self.new_button.setText("＋")
-        self.new_button.setToolTip("Új beszélgetés")
+        self.new_button.setToolTip("Új beszélgetés – az előző megmarad, a címre kattintva visszatérhetsz")
         self.new_button.setAutoRaise(True)
         self.new_button.clicked.connect(self.new_conversation)
         top.addWidget(self.new_button)
@@ -540,7 +634,6 @@ class ClaudePanel(QFrame):
         self.allow_button.setDefault(True)
         self.allow_button.clicked.connect(lambda: self._answer_permission("allow"))
         self.always_button = QPushButton("Mindig")
-        self.always_button.setToolTip("Engedélyezés, és ebben a beszélgetésben többet ne kérdezzen erre")
         self.always_button.clicked.connect(lambda: self._answer_permission("always"))
         self.deny_button = QPushButton("Elutasítás")
         self.deny_button.setToolTip(
@@ -563,6 +656,21 @@ class ClaudePanel(QFrame):
         for meter in (self.context_meter, self.five_hour_meter, self.week_meter):
             usage.addWidget(meter, 1)
         layout.addLayout(usage)
+
+        # Figyelmeztetés hibás Claude Code beállításfájlra (csak ha van ilyen)
+        self.settings_warning = QLabel()
+        self.settings_warning.setWordWrap(True)
+        self.settings_warning.setTextFormat(Qt.TextFormat.RichText)
+        self.settings_warning.linkActivated.connect(lambda link: self._on_link(QUrl(link)))
+        self.settings_warning.hide()
+        layout.addWidget(self.settings_warning)
+        self._settings_watcher = QFileSystemWatcher(self)
+        self._settings_timer = QTimer(self)
+        self._settings_timer.setSingleShot(True)
+        self._settings_timer.setInterval(300)
+        self._settings_timer.timeout.connect(self._check_settings)
+        self._settings_watcher.fileChanged.connect(lambda _p: self._settings_timer.start())
+        self._settings_watcher.directoryChanged.connect(lambda _p: self._settings_timer.start())
 
         self.status_label = QLabel()
         self.status_label.setStyleSheet("color: palette(mid);")
@@ -652,12 +760,14 @@ class ClaudePanel(QFrame):
         if root == self.root:
             return
         had_conversation = bool(self._entries)
+        self._remember_session()  # a régi projekt beszélgetése az ő előzményei közé
         self.root = root
         self.session.stop()
         self.session.session_id = None
         self._reset_state()
         if had_conversation and root:
             self._add_info(f"Új projekt: {root.name} – új beszélgetés indul.")
+        self._check_settings()
         self._update_controls()
         self._render()
 
@@ -677,17 +787,27 @@ class ClaudePanel(QFrame):
     def new_conversation(self) -> None:
         if self._busy:
             self.interrupt()
-        self._remember_session()
+        saved = self._remember_session()
         self.session.stop()
         self.session.session_id = None
         self._reset_state()
+        if saved:
+            self._status = "Az előző beszélgetés elmentve – visszatérés: kattints fent a címre."
+            self._update_status()
         self._update_controls()
         self._render()
         self.input.setFocus()
 
-    def _remember_session(self) -> None:
-        if self.root and self.session.session_id and self._entries:
-            _settings().setValue(f"claude_panel/last/{self.root}", self.session.session_id)
+    def _remember_session(self, force: bool = False) -> bool:
+        """A beszélgetés mentése a projekt előzményei közé (ui/claude_history.py).
+        Csak ha volt benne új üzenet – egy visszanyitott, de nem folytatott beszélgetés
+        nem kerül a lista elejére. True: van mit visszanyitni."""
+        if not (self.root and self.session.session_id and self._entries):
+            return False
+        if self._unsaved or force:
+            claude_history.save(self.root, self.session.session_id, self._entries)
+            self._unsaved = False
+        return True
 
     def shutdown(self) -> None:
         self._remember_session()
@@ -711,6 +831,7 @@ class ClaudePanel(QFrame):
         if not self.session.running and not claude_account.ensure_ready(self, "Claude Code panel"):
             return
         if not self.session.running:
+            self._check_settings()
             error = self.session.start(
                 self.root,
                 self.model,
@@ -722,6 +843,7 @@ class ClaudePanel(QFrame):
                 return
         self.input.clear()
         self._entries.append({"kind": "user", "text": text})
+        self._unsaved = True
         self.session.send_user(text)
         self._busy = True
         self._started = time.time()
@@ -850,6 +972,10 @@ class ClaudePanel(QFrame):
         if request.get("subtype") != "can_use_tool":
             self.session.respond(request_id, error="A PyStudio Mini ezt a kérést nem támogatja.")
             return
+        tool, data = request.get("tool_name", "?"), request.get("input") or {}
+        if self.mode == "acceptEdits" and not needs_question(tool, data, self.root):
+            self.session.respond(request_id, {"behavior": "allow", "updatedInput": data})
+            return
         self._permissions.append(
             {
                 "request_id": request_id,
@@ -866,7 +992,8 @@ class ClaudePanel(QFrame):
         subtype = message.get("subtype")
         if subtype == "init":
             model = self._model = message.get("model", "")
-            self.project_label.setToolTip(f"Munkamappa: {message.get('cwd', '')}\nModell: {model}")
+            self._session_info = f"Munkamappa: {message.get('cwd', '')}\nModell: {model}"
+            self._update_chat_title()
         elif subtype == "api_retry":
             self._status = f"Újrapróbálkozás ({message.get('attempt', '?')}. alkalom)…"
         elif subtype == "task_summary" and message.get("detail"):
@@ -906,6 +1033,7 @@ class ClaudePanel(QFrame):
         self._update_controls()
         self._update_status()
         self._render()
+        self._remember_session()  # minden válasz után – összeomlásnál se vesszen el
         self.turn_finished.emit()
 
     def _on_exited(self, code: int, stderr: str) -> None:
@@ -921,6 +1049,7 @@ class ClaudePanel(QFrame):
             )
             self._add_error(hint + (f"\n\n{stderr}" if stderr else ""))
             self._status = ""
+        self._remember_session()
         self._update_controls()
         self._update_status()
         self._render()
@@ -1009,6 +1138,7 @@ class ClaudePanel(QFrame):
         )
         self.permission_detail.setHtml(self._permission_html(tool, data, request["description"]))
         self.always_button.setVisible(bool(request["suggestions"]))
+        self.always_button.setToolTip(self._always_tooltip(request["suggestions"]))
         self.permission_box.show()
         self.allow_button.setFocus()
 
@@ -1060,12 +1190,74 @@ class ClaudePanel(QFrame):
         else:
             response = {"behavior": "allow", "updatedInput": request["input"]}
             if answer == "always" and request["suggestions"]:
-                response["updatedPermissions"] = request["suggestions"]
+                response["updatedPermissions"] = [self._scoped(u) for u in request["suggestions"]]
         self.session.respond(request["request_id"], response)
         self._show_permission()
         self._schedule_render()
         if not self._permissions:
             self.input.setFocus()
+
+    @staticmethod
+    def _scoped(update: dict) -> dict:
+        """A Claude Code javaslata a Beállítások szerinti helyre: projekt (settings.local.json)
+        vagy csak ez a beszélgetés. A módváltás (pl. Szerkeszthet) mindig csak erre a beszélgetésre szól."""
+        update = dict(update)
+        if update.get("type") in ("addRules", "replaceRules", "addDirectories"):
+            update["destination"] = "localSettings" if always_scope() == "project" else "session"
+        return update
+
+    @staticmethod
+    def _always_tooltip(suggestions: list) -> str:
+        where = ("ebben a projektben (.claude/settings.local.json)" if always_scope() == "project"
+                 else "ebben a beszélgetésben")
+        items = []
+        for update in suggestions:
+            if not isinstance(update, dict):
+                continue
+            if update.get("type") in ("addRules", "replaceRules"):
+                for rule in update.get("rules") or []:
+                    tool, content = rule.get("toolName", "?"), rule.get("ruleContent")
+                    items.append(f"{tool}({content})" if content else tool)
+            elif update.get("type") == "setMode":
+                label = {m[0]: m[1] for m in MODES}.get(update.get("mode"), update.get("mode"))
+                items.append(f"mód: {label} (ebben a beszélgetésben)")
+            elif update.get("type") == "addDirectories":
+                items.append("mappa: " + ", ".join(update.get("directories") or []))
+        text = f"Engedélyezés, és {where} többet ne kérdezzen erre"
+        if items:
+            text += ":<br>" + "<br>".join(f"• <code>{html.escape(i)}</code>" for i in items)
+        return text + "<br><br>Hatókör: Beállítások → Claude → Claude Code panel"
+
+    def _check_settings(self) -> None:
+        """Hibás Claude Code beállításfájl esetén figyelmeztető sor (kattintásra megnyílik)."""
+        files = [str(f) for f in settings_files(self.root)]
+        watched = self._settings_watcher.files() + self._settings_watcher.directories()
+        if watched:
+            self._settings_watcher.removePaths(watched)
+        existing = [f for f in files if Path(f).is_file()]
+        dirs = sorted({str(Path(f).parent) for f in files if Path(f).parent.is_dir()})
+        if existing or dirs:
+            self._settings_watcher.addPaths(existing + dirs)  # a mentés gyakran cserével történik
+        problems = settings_problems(self.root)
+        if not problems:
+            self.settings_warning.hide()
+            return
+        light = self.palette().color(QPalette.ColorRole.Base).lightness() > 128
+        colour = "#b26a00" if light else "#ffb74d"
+        home = str(Path.home())
+        rows = []
+        for path, line, col, _msg in problems:
+            shown = str(path).replace(home, "~", 1)
+            rows.append(
+                f'<a href="goto:{html.escape(str(path))}:{line}">{html.escape(shown)}</a> '
+                f"({line}. sor, {col}. oszlop)"
+            )
+        self.settings_warning.setText(
+            f'<span style="color:{colour}">⚠ <b>Hibás Claude Code beállításfájl</b> – a Claude Code '
+            "kihagyja (engedélyek, modell sem érvényesül belőle). Kattints a megnyitáshoz:</span><br>"
+            + "<br>".join(rows)
+        )
+        self.settings_warning.show()
 
     # ---------------------------------------------------------------- beállítások
 
@@ -1086,12 +1278,8 @@ class ClaudePanel(QFrame):
     def _fill_more_menu(self) -> None:
         menu = self.more_menu
         menu.clear()
-        last = _settings().value(f"claude_panel/last/{self.root}") if self.root else None
-        resume = menu.addAction("Előző beszélgetés folytatása")
-        resume.setToolTip("Claude emlékszik rá; a korábbi üzenetek itt nem jelennek meg újra")
-        resume.setEnabled(bool(last) and not self._busy and last != self.session.session_id)
-        resume.triggered.connect(lambda: self._resume(str(last)))
-        sid = self.session.session_id or (str(last) if last else None)
+        records = claude_history.load(self.root) if self.root else []
+        sid = self.session.session_id or (records[0]["id"] if records else None)
         terminal = menu.addAction("Folytatás a terminálban (claude --resume)")
         terminal.setEnabled(bool(sid) and not self._busy)
         terminal.triggered.connect(lambda: self._to_terminal(sid))
@@ -1100,15 +1288,58 @@ class ClaudePanel(QFrame):
         clear.setEnabled(bool(self._entries) and not self._busy)
         clear.triggered.connect(self._clear_view)
 
-    def _resume(self, session_id: str) -> None:
+    def _fill_history_menu(self) -> None:
+        menu = self.history_menu
+        menu.clear()
+        records = claude_history.load(self.root) if self.root else []
+        current = self.session.session_id
+        project = self.root.name if self.root else "nincs projekt"
+        section = menu.addSection(f"Beszélgetések – {project} (legfeljebb {claude_history.max_count()})")
+        section.setEnabled(False)
+        if not records:
+            empty = menu.addAction("Még nincs mentett beszélgetés ebben a projektben")
+            empty.setEnabled(False)
+        for record in records:
+            label = f"{record.get('title') or '(cím nélkül)'}  ·  {human_time(int(record.get('updated') or 0))}"
+            action = menu.addAction(label.replace("&", "&&"))
+            action.setCheckable(True)
+            action.setChecked(record["id"] == current)
+            action.setEnabled(not self._busy)
+            count = sum(1 for e in record["entries"] if e.get("kind") == "user")
+            action.setToolTip(f"{count} kérdés – visszatérés ide; a beszélgetés innen folytatható")
+            action.triggered.connect(lambda _c=False, r=record: self._open_conversation(r))
+        if records:
+            menu.addSeparator()
+            delete = menu.addAction("A jelenlegi törlése a listából")
+            delete.setEnabled(any(r["id"] == current for r in records) and not self._busy)
+            delete.triggered.connect(self._forget_current)
+        menu.addSeparator()
+        menu.addAction("Hány beszélgetést őrizzen meg? – Beállítások → Claude").setEnabled(False)
+
+    def _open_conversation(self, record: dict) -> None:
+        """Visszatérés egy korábbi beszélgetésre: az üzenetek újra látszanak, és a következő
+        kérdés ugyanabban a Claude Code munkamenetben folytatódik (--resume)."""
+        if self._busy or record["id"] == self.session.session_id:
+            return
+        self._remember_session()
         self.session.stop()
         self._reset_state()
-        self.session.session_id = session_id
-        self._add_info(
-            "Az előző beszélgetés folytatódik – Claude emlékszik rá, de a korábbi üzenetek "
-            "itt nem jelennek meg."
-        )
+        self.session.session_id = record["id"]
+        self._entries.extend(dict(e) for e in record["entries"])
+        self._tools.update({e["id"]: e for e in self._entries if e.get("kind") == "tool" and e.get("id")})
+        self._status = f"Visszatöltve ({human_time(int(record.get('updated') or 0))}) – írj, és innen folytatódik."
+        self._update_status()
         self._update_controls()
+        self._render(force_bottom=True)
+        self.input.setFocus()
+
+    def _forget_current(self) -> None:
+        if self.root and self.session.session_id:
+            claude_history.remove(self.root, self.session.session_id)
+            self._unsaved = False
+            self.session.stop()
+            self.session.session_id = None  # így a ＋ sem menti vissza
+            self.new_conversation()
 
     def _to_terminal(self, session_id: str | None) -> None:
         if not session_id:
@@ -1126,8 +1357,7 @@ class ClaudePanel(QFrame):
     def _update_controls(self) -> None:
         self.send_button.setText("Leállítás" if self._busy else "Küldés")
         self.send_button.setToolTip("Claude megállítása" if self._busy else "Küldés (Enter)")
-        name = self.root.name if self.root else "nincs projekt"
-        self.project_label.setText(f"· {name}")
+        self._update_chat_title()
         self.context_button.setEnabled(self.root is not None)
 
     def _update_status(self) -> None:
@@ -1165,7 +1395,32 @@ class ClaudePanel(QFrame):
         elif url.scheme() in ("http", "https"):
             QDesktopServices.openUrl(url)
 
+    def _chat_title(self) -> str:
+        if any(e.get("kind") == "user" for e in self._entries):
+            return claude_history.title_of(self._entries)
+        return "Új beszélgetés"
+
+    def _update_chat_title(self) -> None:
+        """A beszélgetésváltó felirata (a panel szélességéhez rövidítve) és súgója."""
+        title = self._chat_title()
+        metrics = self.chat_button.fontMetrics()
+        room = max(self.chat_button.width() - metrics.horizontalAdvance(" ▾") - 12, 20)
+        self.chat_button.setText(
+            metrics.elidedText(title, Qt.TextElideMode.ElideRight, room).replace("&", "&&") + " ▾"
+        )
+        project = self.root.name if self.root else "nincs projekt"
+        self.chat_button.setToolTip(
+            f"<b>{html.escape(title)}</b><br>Kattints: váltás egy korábbi beszélgetésre "
+            f"(projekt: {html.escape(project)})"
+            + (f"<br><br>{html.escape(self._session_info).replace(chr(10), '<br>')}" if self._session_info else "")
+        )
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._update_chat_title()
+
     def _render(self, force_bottom: bool = False) -> None:
+        self._update_chat_title()
         bar = self.view.verticalScrollBar()
         at_bottom = force_bottom or bar.value() >= bar.maximum() - 8
         old_value = bar.value()
