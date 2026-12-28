@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
 from app_version import APP_ID
 from ui import (
     claude_account,
+    claude_history,
     claude_mcp,
     claude_panel,
     explain,
@@ -983,6 +984,17 @@ class SettingsDialog(QDialog):
         self._radios_with_hints(page, box, models, claude_panel.saved_model(),
                                 lambda key: claude_panel.set_pref("model", key))
 
+        box.addWidget(self._create_section_title("Engedélykérésnél a „Mindig” gomb"))
+        box.addWidget(
+            self._create_description_label(
+                "Hová jegyezze meg, amit „Mindig” engedélyeztél (pl. <code>Bash(git log:*)</code>). "
+                "Projektszinten egy feladat közben – és utána is – egyre ritkábban kérdez. "
+                "A <b>Szerkeszthet</b> módban szinte semmire nem kérdez – csak kockázatos lépésnél."
+            )
+        )
+        self._radios_with_hints(page, box, claude_panel.ALWAYS_SCOPES, claude_panel.always_scope(),
+                                lambda key: claude_panel.set_pref("always_scope", key))
+
         box.addWidget(self._create_section_title("Saját utasítás minden beszélgetéshez"))
         box.addWidget(
             self._create_description_label(
@@ -997,6 +1009,26 @@ class SettingsDialog(QDialog):
             lambda: claude_panel.set_pref("instructions", instructions.toPlainText())
         )
         box.addWidget(instructions)
+
+        box.addWidget(self._create_section_title("Korábbi beszélgetések (a panelen a cím ▾)"))
+        box.addWidget(
+            self._create_description_label(
+                "A ＋ (új beszélgetés) nem dobja el az előzőt: a panel projektenként megjegyzi, és "
+                "a panel tetején a beszélgetés címére kattintva vissza lehet térni rá – az üzenetek újra látszanak, és onnan folytatható. "
+                "Ha több gyűlik össze, a legrégebbi kimarad."
+            )
+        )
+        history_row = QHBoxLayout()
+        history_label = QLabel("Megjegyzett beszélgetések projektenként:")
+        history_label.setObjectName("settingsFieldLabel")
+        history_row.addWidget(history_label)
+        history_spin = QSpinBox()
+        history_spin.setRange(1, claude_history.MAX_LIMIT)
+        history_spin.setValue(claude_history.max_count())
+        history_spin.valueChanged.connect(claude_history.set_max_count)
+        history_row.addWidget(history_spin)
+        history_row.addStretch(1)
+        box.addLayout(history_row)
 
         box.addWidget(self._create_section_title("Ha Claude egy mentetlen fület módosít"))
         self._radios_with_hints(page, box, claude_panel.DIRTY_TAB_MODES, claude_panel.dirty_tab_mode(),

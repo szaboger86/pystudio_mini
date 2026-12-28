@@ -36,7 +36,11 @@ LOQ) között is ott folytatható a munka, ahol abbahagytad – GitHubon kereszt
 - Hiba / kód magyarázata, mentés a projektbe (`.pystudio/explain`), modellválasztás
 - **Claude Code panel** (Nézet, Ctrl+Alt+C): beszélgetés a jobb szélen, a projektben dolgozik;
   engedélykérés (különbséggel), @ aktív fájl, módosított fájlok újratöltése, jelzők:
-  kontextus, 5 órás és heti keret
+  kontextus, 5 órás és heti keret; korábbi beszélgetések (a cím ▾) – a ＋ nem dobja el az előzőt,
+  vissza lehet térni rá (a megőrzött darabszám a Beállításokban)
+  „Mindig” engedély projektszinten (.claude/settings.local.json) vagy csak a beszélgetésre;
+  figyelmeztetés hibás Claude Code beállításfájlra (kattintásra megnyílik a hibás sornál)
+  „Szerkeszthet” mód: parancsot is kérdés nélkül futtat, csak kockázatosnál kérdez (push, rm -r, sudo…)
 - Beállítások → **Claude** (Fiók / Kódmagyarázat / AI-segédek / Claude Code panel): Claude Code
   telepítése és bejelentkezés terminál nélkül; fiók nélkül csak a readme-s (ⓘ) magyarázat
 - Beállítások → Claude → **MCP-szerverek**: a Claude Code MCP-szervereinek állapota (✔ / ✘),
