@@ -138,6 +138,7 @@ pystudio_mini/
     ├── claude_mcp.py          # MCP-szerverek állapota (claude mcp list), Node.js telepítése (pkexec apt)
     ├── ai.py                  # ✨ AI-segédek: commit üzenet, ellenőrzés, Mit jelent? (claude -p)
     ├── claude_panel.py        # Claude Code panel (jobb szél): beszélgetés, engedélykérés, token-jelző
+    ├── claude_history.py      # Claude Code panel: korábbi beszélgetések projektenként (a cím ▾ menüje)
     ├── find_bar.py            # Ctrl+F / Ctrl+H: keresés és csere a fájlban
     ├── search_panel.py        # Ctrl+Shift+F: keresés és csere a projektben (oldalsáv)
     ├── minimap.py             # Nézet → Minimap (kódtérkép)
