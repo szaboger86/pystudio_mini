@@ -1422,14 +1422,18 @@ class ClaudePanel(QFrame):
     def _render(self, force_bottom: bool = False) -> None:
         self._update_chat_title()
         bar = self.view.verticalScrollBar()
+        hbar = self.view.horizontalScrollBar()
         at_bottom = force_bottom or bar.value() >= bar.maximum() - 8
-        old_value = bar.value()
+        old_value, old_h = bar.value(), hbar.value()
         self.view.setHtml(self._html())
         if at_bottom:
-            self.view.moveCursor(QTextCursor.MoveOperation.End)
+            # A kurzor az elejére: a végére téve a hosszú utolsó sor miatt vízszintesen is
+            # odaugrana; függőlegesen a görgetősávval megyünk le
+            self.view.moveCursor(QTextCursor.MoveOperation.Start)
             bar.setValue(bar.maximum())
         else:
             bar.setValue(old_value)
+        hbar.setValue(old_h)  # a vízszintes helyzet csak a felhasználó görgetésére változzon
 
     def _html(self) -> str:
         pal = self.palette()
