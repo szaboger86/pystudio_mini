@@ -369,6 +369,26 @@ STASH_LABEL = "PyStudio – félretéve: "
 DISCARD_LABEL = "PyStudio – eldobva (Force Checkout): "
 
 
+def worktree_using(root: Path, branch: str) -> Path | None:
+    """Egy ág egyszerre csak egy munkamappában (git worktree) lehet kivéve.
+    Ha a(z) branch-et egy MÁSIK, még létező munkamappa használja, annak útja; különben None.
+    Előtte a már nem létező munkamappák bejegyzéseit takarítja (git worktree prune),
+    így a törölt ideiglenes mappák (pl. /tmp alatt) nem akadályozzák a váltást."""
+    run_git(root, "worktree", "prune")
+    ok, out = run_git(root, "worktree", "list", "--porcelain")
+    if not ok:
+        return None
+    here = root.resolve()
+    path: Path | None = None
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            path = Path(line[len("worktree "):])
+        elif line == f"branch refs/heads/{branch}" and path is not None:
+            if path.resolve() != here:
+                return path
+    return None
+
+
 def switch(root: Path, branch: str) -> tuple[bool, str]:
     """Sikernél üres üzenet (a git a magával vitt fájlokat listázná ki), hibánál a git szövege."""
     ok, out = run_git(root, "switch", branch)
