@@ -263,6 +263,7 @@ class SearchPanel(QWidget):
         truncated = False
         bold = QFont(self.results.font())
         bold.setBold(True)
+        name_hits = self._add_name_hits(pattern, bold)
         for path, text in self._candidates():
             file_matches = []
             for number, line in enumerate(text.splitlines(), start=1):
@@ -294,11 +295,36 @@ class SearchPanel(QWidget):
             if truncated:
                 break
         total = len(self._matches)
-        if total == 0:
+        names = f", {name_hits} fájlnév" if name_hits else ""
+        if total == 0 and not name_hits:
             self.summary.setText("Nincs találat.")
+        elif total == 0:
+            self.summary.setText(f"{name_hits} fájlnév egyezik (a fájlok tartalmában nincs találat)")
         else:
             more = f" (az első {MAX_MATCHES})" if truncated else ""
-            self.summary.setText(f"{total} találat {files_with_hits} fájlban{more}")
+            self.summary.setText(f"{total} találat {files_with_hits} fájlban{more}{names}")
+
+    def _add_name_hits(self, pattern: re.Pattern, bold: QFont) -> int:
+        """Azok a fájlok, amiknek a NEVE (útvonala) egyezik a kereséssel – a tartalmuktól függetlenül.
+        Így egy fájl akkor is megtalálható név szerint, ha a szövege sosem említi a nevét."""
+        filters = self._filters()
+        hits = []
+        for path in project_files(self.root):
+            rel = path.relative_to(self.root).as_posix()
+            if (not filters or matches_filter(rel, filters)) and pattern.search(rel):
+                hits.append((rel, path))
+        if not hits:
+            return 0
+        parent = QTreeWidgetItem([f"Fájlnév egyezik  ({len(hits)})"])
+        parent.setFont(0, bold)
+        self.results.addTopLevelItem(parent)
+        for rel, path in sorted(hits)[:200]:
+            child = QTreeWidgetItem([rel])
+            child.setData(0, MATCH_ROLE, (str(path), 1, 0, 0))  # megnyitás, a fájl elején
+            child.setToolTip(0, str(path))
+            parent.addChild(child)
+        parent.setExpanded(True)
+        return len(hits)
 
     def _open_item(self, item: QTreeWidgetItem, _column: int = 0) -> None:
         data = item.data(0, MATCH_ROLE)
