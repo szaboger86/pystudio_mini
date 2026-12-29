@@ -566,6 +566,8 @@ class GitPanel(QWidget):
             "ami a GitHubon újabb, lejön; ami itt újabb, felmegy.\n"
             "Előtte megnézheted, mi jönne le: ▾ → ⓘ ág – commitok megtekintése.\n"
                 "Felülírás nincs; ha egy ág mindkét helyen változott, rákérdez.\n"
+                "Ha a GitHubról jön le változás, előbb egy áttekintő ablak mutatja, mi jön le és mi megy fel;\n"
+                "ha csak felfelé van mozgás, azonnal feltölt, külön ablak nélkül.\n"
                 + (f"Legutóbbi letöltés szerint: ↓ {down} lejönne, ↑ {up} felmenne." if (down or up)
                    else "Legutóbbi letöltés szerint minden egyezik.")
             )
