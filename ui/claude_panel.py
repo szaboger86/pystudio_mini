@@ -18,6 +18,7 @@ MCP-k) érvényesek, a keret a felhasználó előfizetéséből megy.
 
 from __future__ import annotations
 
+import base64
 import html
 import json
 import re
@@ -28,7 +29,10 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import (
+    QBuffer,
+    QByteArray,
     QFileSystemWatcher,
+    QIODevice,
     QObject,
     QProcess,
     QRectF,
@@ -43,6 +47,7 @@ from PySide6.QtGui import (
     QColor,
     QDesktopServices,
     QIcon,
+    QImage,
     QKeyEvent,
     QPainter,
     QPalette,
@@ -51,6 +56,7 @@ from PySide6.QtGui import (
     QTextCursor,
 )
 from PySide6.QtWidgets import (
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -331,8 +337,18 @@ class ClaudeSession(QObject):
         if self.running:
             self._process.write((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
 
-    def send_user(self, text: str) -> None:
-        self._write({"type": "user", "message": {"role": "user", "content": text}})
+    def send_user(self, text: str, images: list[tuple[str, str]] | None = None) -> None:
+        """images: (media_type, base64) párok – a szöveg mellé képblokkként kerülnek."""
+        if images:
+            content: str | list[dict] = [
+                {"type": "image", "source": {"type": "base64", "media_type": media, "data": data}}
+                for media, data in images
+            ]
+            if text:
+                content.append({"type": "text", "text": text})
+        else:
+            content = text
+        self._write({"type": "user", "message": {"role": "user", "content": content}})
 
     def control(self, request: dict) -> None:
         self._write(
@@ -493,10 +509,63 @@ def clip_lines(text: str, count: int) -> str:
     return "\n".join(lines[:count]) + f"\n… (még {len(lines) - count} sor)"
 
 
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+MAX_IMAGES = 10
+MAX_IMAGE_SIDE = 2000  # ennél nagyobb képet kicsinyítünk (az API 5 MB / kép fölött elutasít)
+MAX_IMAGE_BYTES = 4_500_000
+
+
+def _image_urls(source) -> list[str]:
+    """A mime adatban lévő helyi képfájlok útjai."""
+    if not source.hasUrls():
+        return []
+    paths = [u.toLocalFile() for u in source.urls() if u.isLocalFile()]
+    return [p for p in paths if Path(p).suffix.lower() in IMAGE_SUFFIXES]
+
+
+def encode_image(image: QImage) -> tuple[str, str]:
+    """(media_type, base64): túl nagy képet lekicsinyít, PNG-be (ha az is nagy: JPEG-be) kódol."""
+    if max(image.width(), image.height()) > MAX_IMAGE_SIDE:
+        image = image.scaled(
+            MAX_IMAGE_SIDE, MAX_IMAGE_SIDE,
+            Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
+        )
+    for media, fmt, quality in (("image/png", "PNG", -1), ("image/jpeg", "JPEG", 85), ("image/jpeg", "JPEG", 60)):
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        flat = image.convertToFormat(QImage.Format.Format_RGB32) if fmt == "JPEG" else image
+        flat.save(buffer, fmt, quality)
+        buffer.close()
+        if len(data) <= MAX_IMAGE_BYTES:
+            break
+    return media, base64.b64encode(bytes(data)).decode("ascii")
+
+
 class PromptEdit(QPlainTextEdit):
     """Beviteli mező: Enter = küldés, Shift+Enter = új sor."""
 
     submitted = Signal()
+    images_dropped = Signal(list)  # beillesztett / ejtett képek (QImage-ek)
+
+    def canInsertFromMimeData(self, source) -> bool:
+        return source.hasImage() or _image_urls(source) or super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source) -> None:
+        """Ctrl+V / drag & drop: kép (vágólap) vagy képfájl → csatolmány, egyébként szöveg."""
+        images = []
+        for path in _image_urls(source):
+            image = QImage(path)
+            if not image.isNull():
+                images.append(image)
+        if not images and source.hasImage():
+            image = QImage(source.imageData())
+            if not image.isNull():
+                images.append(image)
+        if images:
+            self.images_dropped.emit(images)
+            return
+        super().insertFromMimeData(source)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (
@@ -677,7 +746,17 @@ class ClaudePanel(QFrame):
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
 
+        # Csatolt képek előnézeti sávja (üresen rejtve)
+        self._images: list[tuple[str, str, QPixmap]] = []  # (media_type, base64, bélyegkép)
+        self.attach_strip = QWidget()
+        self.attach_layout = QHBoxLayout(self.attach_strip)
+        self.attach_layout.setContentsMargins(0, 0, 0, 0)
+        self.attach_layout.setSpacing(6)
+        self.attach_strip.hide()
+        layout.addWidget(self.attach_strip)
+
         self.input = PromptEdit()
+        self.input.images_dropped.connect(self.add_images)
         self.input.setPlaceholderText(
             "Írj Claude-nak… (Enter: küldés, Shift+Enter: új sor)"
         )
@@ -691,10 +770,20 @@ class ClaudePanel(QFrame):
         self.context_button = QToolButton()
         self.context_button.setText("@ Aktív fájl")
         self.context_button.setToolTip(
-            "Az aktív fájl (és a kijelölt sorok) hivatkozásának beszúrása – Claude elolvassa"
+            "Ritkán kell: beszúrja a szerkesztőben nyitott fájl (és a kijelölt sorok) "
+            "hivatkozását, pl. @src/app.py#L10-20 – Claude ebből tudja, melyik fájlról van szó. "
+            "Általában elég a fájl nevét beleírni az üzenetbe."
         )
         self.context_button.clicked.connect(self.insert_context)
         bottom.addWidget(self.context_button)
+        self.attach_button = QToolButton()
+        self.attach_button.setAutoRaise(True)
+        self.attach_button.setIcon(QIcon.fromTheme("mail-attachment", QIcon.fromTheme("document-open")))
+        self.attach_button.setToolTip(
+            "Kép csatolása (több is kijelölhető) – vagy Ctrl+V / húzd ide a képernyőképet"
+        )
+        self.attach_button.clicked.connect(self._choose_images)
+        bottom.addWidget(self.attach_button)
         # Mód és modell: ikonos menügomb (keskeny panelen is elfér); a felirat a menüben van
         self.mode = saved_mode()
         self.model = saved_model()
@@ -710,6 +799,55 @@ class ClaudePanel(QFrame):
         self.send_button.clicked.connect(self._send_or_stop)
         bottom.addWidget(self.send_button)
         layout.addLayout(bottom)
+
+    def _choose_images(self) -> None:
+        names, _ = QFileDialog.getOpenFileNames(
+            self, "Kép csatolása", str(Path.home()),
+            "Képek (*.png *.jpg *.jpeg *.gif *.webp *.bmp)",
+        )
+        images = [QImage(n) for n in names]
+        self.add_images([i for i in images if not i.isNull()])
+
+    def add_images(self, images: list) -> None:
+        for image in images:
+            if len(self._images) >= MAX_IMAGES:
+                self._add_info(f"Egy üzenethez legfeljebb {MAX_IMAGES} kép csatolható.")
+                break
+            media, data = encode_image(image)
+            thumb = QPixmap.fromImage(image).scaledToHeight(
+                48, Qt.TransformationMode.SmoothTransformation
+            )
+            self._images.append((media, data, thumb))
+        self._refresh_attachments()
+        self.input.setFocus()
+
+    def _remove_image(self, index: int) -> None:
+        if 0 <= index < len(self._images):
+            del self._images[index]
+            self._refresh_attachments()
+
+    def _refresh_attachments(self) -> None:
+        while self.attach_layout.count():
+            item = self.attach_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        for index, (_media, _data, thumb) in enumerate(self._images):
+            holder = QWidget()
+            row = QHBoxLayout(holder)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(0)
+            label = QLabel()
+            label.setPixmap(thumb)
+            row.addWidget(label)
+            remove = QToolButton()
+            remove.setText("×")
+            remove.setAutoRaise(True)
+            remove.setToolTip("Kép eltávolítása")
+            remove.clicked.connect(lambda _c=False, i=index: self._remove_image(i))
+            row.addWidget(remove, 0, Qt.AlignmentFlag.AlignTop)
+            self.attach_layout.addWidget(holder)
+        self.attach_layout.addStretch(1)
+        self.attach_strip.setVisible(bool(self._images))
 
     def _menu_button(self) -> QToolButton:
         button = QToolButton()
@@ -823,7 +961,7 @@ class ClaudePanel(QFrame):
 
     def send(self) -> None:
         text = self.input.toPlainText().strip()
-        if not text or self._busy:
+        if (not text and not self._images) or self._busy:
             return
         if self.root is None:
             self._add_error("Előbb nyiss meg egy projektet – Claude a projekt mappájában dolgozik.")
@@ -842,9 +980,12 @@ class ClaudePanel(QFrame):
                 self._add_error(error)
                 return
         self.input.clear()
-        self._entries.append({"kind": "user", "text": text})
+        images = [(media, data) for media, data, _thumb in self._images]
+        self._entries.append({"kind": "user", "text": text, "images": len(images)})
         self._unsaved = True
-        self.session.send_user(text)
+        self.session.send_user(text, images)
+        self._images.clear()
+        self._refresh_attachments()
         self._busy = True
         self._started = time.time()
         self._status = "Gondolkodik…"
@@ -1456,8 +1597,10 @@ class ClaudePanel(QFrame):
                 hint = (
                     f"Kérdezz vagy adj feladatot Claude-nak a(z) <b>{html.escape(self.root.name)}</b> "
                     "projektben. Olvashatja a fájlokat; írni és parancsot futtatni a lenti módtól "
-                    "függően, engedéllyel tud.<br><br>Tipp: <b>@ Aktív fájl</b> – a szerkesztőben "
-                    "nyitott fájl (és a kijelölt sorok) hivatkozása."
+                    "függően, engedéllyel tud.<br><br>Tipp: a fájlokat elég a nevükön "
+                    "említeni; ha pontosan a szerkesztőben nyitott fájlra (vagy kijelölt sorokra) "
+                    "gondolsz, használd az <b>@ Aktív fájl</b> gombot. Képernyőképet Ctrl+V-vel "
+                    "vagy a gemkapocs gombbal csatolhatsz."
                 )
             return f'<p style="color:{dim}">{hint}</p>'
         parts = []
@@ -1465,6 +1608,9 @@ class ClaudePanel(QFrame):
             kind = entry["kind"]
             if kind == "user":
                 text = html.escape(entry["text"]).replace("\n", "<br>")
+                if entry.get("images"):
+                    mark = f'<span style="color:{dim}">🖼 {entry["images"]} kép csatolva</span>'
+                    text = f"{mark}<br>{text}" if text else mark
                 parts.append(
                     f'<table width="100%" cellpadding="6" style="margin-top:8px"><tr>'
                     f'<td style="background:{user_bg}">{text}</td></tr></table>'
