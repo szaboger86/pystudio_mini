@@ -18,12 +18,12 @@ CONTROL_TEMPLATE="$ROOT_DIR/packaging/deb/control.in"
 DESKTOP_FILE="$ROOT_DIR/packaging/deb/pystudio-mini.desktop"
 APP_ICON="$ROOT_DIR/icons/pystudio-mini.svg"
 
-VERSION="$(
-  cd "$ROOT_DIR" && python3 - <<'PY'
-from app_version import APP_VERSION
-print(APP_VERSION)
-PY
-)"
+# A verzió a git-tagből jön (legutóbbi vX.Y.Z tag + azóta készült commitok: 0.16.0+3),
+# nem kézzel emelt szám – lásd version_info.py és CLAUDE.md.
+VERSION="$(cd "$ROOT_DIR" && python3 version_info.py)" || {
+  echo "HIBA: nincs v<szám> tag (pl. git tag v0.16.0) – a verzió nem számolható" >&2
+  exit 1
+}
 
 # --- Ruff: a Debianban nincs csomagja, ezért a bináris a csomagba kerül -------
 # Keresési sorrend: RUFF_BIN környezeti változó → a projekt .venv-je → PATH →
@@ -84,6 +84,7 @@ sed -e "s/@VERSION@/$VERSION/g" -e "s/@ARCH@/$ARCH/g" "$CONTROL_TEMPLATE" > "$PK
 PACKAGE_CONTENT=(
   "main.py"
   "app_version.py"
+  "version_info.py"
   "ui"
   "icons"
   "fonts"
@@ -100,6 +101,9 @@ rsync -a \
   --exclude "__pycache__" \
   --exclude "*.pyc" \
   "${PACKAGE_CONTENT[@]/#/$ROOT_DIR/}" "$PKG_DIR/usr/share/$APP_NAME/"
+
+# A telepítettnek nincs .git mappája: a kiszámolt verzió a csomagba íródik (version_info.py olvassa)
+printf 'VERSION = "%s"\n' "$VERSION" > "$PKG_DIR/usr/share/$APP_NAME/_build_version.py"
 
 # Ruff: /usr/lib/pystudio-mini/ruff (ui/linter.py: ruff_command() utolsó lehetősége)
 if [ -n "$RUFF_SRC" ]; then
