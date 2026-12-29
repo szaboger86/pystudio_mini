@@ -219,6 +219,54 @@ def _sections() -> list[Section]:
             ),
         ),
         Section(
+            "commit",
+            "Commit típusok",
+            (
+                (
+                    "feat",
+                    "új funkció, amit a felhasználó lát vagy használ – kiadáskor minor ↑ (0.16 → 0.17)",
+                    "feature",
+                    "Git panel → típus legördülő; pl. „Képek csatolása a Claude panelben”",
+                ),
+                (
+                    "fix",
+                    "hiba javítása – csak a verzió +N száma nő (0.16.0+3)",
+                    "bug fix",
+                    "Git panel → típus legördülő; pl. „a vízszintes görgetés nem ugrik el”",
+                ),
+                (
+                    "docs",
+                    "csak szöveg: readme, súgó, tooltip, leírás",
+                    "documentation",
+                    "Git panel → típus legördülő; pl. „a Szinkronizálás gomb tooltipje”",
+                ),
+                (
+                    "refactor",
+                    "a kód átszervezése, tisztítása – a működés nem változik",
+                    "refactoring",
+                    "Git panel → típus legördülő; pl. hosszú függvény szétbontása",
+                ),
+                (
+                    "chore",
+                    "háztartás: csomagolás, build script, függőségek, formázás, takarítás",
+                    "chore (tennivaló)",
+                    "Git panel → típus legördülő; pl. a build_deb.sh módosítása",
+                ),
+                (
+                    "feat!:",
+                    "törés: visszafelé nem kompatibilis változás – kiadáskor major ↑ (a típust a címbe kell írni)",
+                    "breaking change",
+                    "Git panel → Cím mező",
+                ),
+                (
+                    "0.16.0+3",
+                    "verzió: a legutóbbi kiadás (tag) 0.16.0, azóta 3 commit – a program magától számolja",
+                    "",
+                    "Névjegy, a telepített csomag verziója",
+                ),
+            ),
+        ),
+        Section(
             "compare",
             "Összehasonlítás",
             (
