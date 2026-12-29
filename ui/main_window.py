@@ -700,7 +700,7 @@ class MiniIDE(QMainWindow):
         "open_terminal_action",
         "preview_action",
         "|",
-        "build_backup_action",
+        "package_action",
     )
 
     # Akció → (rendszertéma-ikon neve, saját SVG tartalék a ui/icons.py-ból)
@@ -760,7 +760,7 @@ class MiniIDE(QMainWindow):
             ("Visszavonás", ("undo_action", "redo_action")),
             ("Futtatás", ("run_action", "stop_action")),
             ("Eszközök", ("open_terminal_action", "preview_action")),
-            ("Kiadás", ("build_backup_action",)),
+            ("Kiadás", ("package_action",)),
         )),
         ("Kód", (
             ("Keresés", ("find_action", "replace_action", "search_project_action")),
