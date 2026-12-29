@@ -121,6 +121,7 @@ from ui.theme import (
     PALETTE,
     apply_theme,
     color,
+    current_palette,
     current_stylesheet,
     is_dark,
     style_mode,
@@ -170,6 +171,7 @@ class MiniIDE(QMainWindow):
         self._restore_view()
 
         # Stíluslap az ablakra (a gyerekei – menük, saját párbeszédablakok – öröklik)
+        self.setPalette(current_palette())
         self.setStyleSheet(current_stylesheet())
         theme_signals.changed.connect(self._restyle)
 
@@ -993,8 +995,10 @@ class MiniIDE(QMainWindow):
             QTimer.singleShot(0, self._fit_claude_panel)
 
     def _restyle(self) -> None:
+        self.setPalette(current_palette())
         self.setStyleSheet(current_stylesheet())
         if self._claude_window is not None:  # az önálló ablak nem a főablak gyereke: külön kell
+            self._claude_window.setPalette(current_palette())
             self._claude_window.setStyleSheet(current_stylesheet())
 
     def _toggle_claude_floating(self) -> None:

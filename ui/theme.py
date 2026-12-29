@@ -19,8 +19,8 @@ Python-kód a color("kulcs") függvénnyel kéri le a PALETTE-ből.
 
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QSettings, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication
 
 from app_version import APP_ID
@@ -161,6 +161,12 @@ def color(key: str) -> QColor:
     return QColor(PALETTE[key])
 
 
+def current_palette() -> QPalette:
+    """Az aktuális színmód QPalette-je (az ablakokra közvetlenül kerül, így a
+    rendszertéma futás közbeni váltása nem írhatja felül)."""
+    return dark_palette() if _state["dark"] else light_palette()
+
+
 def current_stylesheet() -> str:
     """Az aktuális teljes QSS. Az ablakok (MiniIDE) a saját setStyleSheet-jükkel
     teszik fel – NEM az egész alkalmazásra (lásd apply_theme)."""
@@ -248,6 +254,56 @@ CodeEditor {{
     return qss
 
 
+_PALETTE_CLASSES = ("QMenu", "QToolTip", "QComboBox", "QAbstractItemView", "QMenuBar")
+_guard = None
+
+
+def _apply_palette(app: QApplication, dark: bool) -> None:
+    """Az app palettája, az osztály-paletták, és minden már létező felső szintű ablaké."""
+    palette = dark_palette() if dark else light_palette()
+    app.setPalette(palette)
+    for cls in _PALETTE_CLASSES:
+        app.setPalette(palette, cls)
+    for window in app.topLevelWidgets():
+        window.setPalette(palette)
+
+
+class _PaletteGuard(QObject):
+    """A teljes programra: a rendszertéma futás közbeni váltása ne írhassa át a
+    színeket. Váltáskor az app- és osztály-paletta, valamint minden nyitott felső
+    szintű ablak (Beállítások, Napló, önálló Claude ablak…) visszakapja a témánkat;
+    a szülős párbeszédablakok a főablaktól öröklik."""
+
+    def __init__(self, app: QApplication):
+        super().__init__(app)
+        self._app = app
+        app.styleHints().colorSchemeChanged.connect(lambda _s: self._reapply())
+        app.paletteChanged.connect(lambda _p: self._reapply() if self._drifted() else None)
+
+    def _want(self) -> QPalette:
+        return dark_palette() if _state["dark"] else light_palette()
+
+    def _drifted(self) -> bool:
+        role = QPalette.ColorRole.Window
+        return self._app.palette().color(role) != self._want().color(role)
+
+    def _reapply(self) -> None:
+        # A Qt a váltás után még átírhatja a palettát, ezért egy kört várunk
+        QTimer.singleShot(0, self._fix)
+
+    def _fix(self) -> None:
+        dark = _state["dark"]
+        scheme = Qt.ColorScheme.Dark if dark else Qt.ColorScheme.Light
+        self._app.styleHints().setColorScheme(scheme)
+        _apply_palette(self._app, dark)
+
+
+def _watch_system_scheme(app: QApplication) -> None:
+    global _guard
+    if _guard is None:
+        _guard = _PaletteGuard(app)
+
+
 def apply_theme(app: QApplication):
     """Megjelenés alkalmazása (induláskor és a Beállításokból élőben is)."""
     style, scheme, editor = style_mode(), color_scheme(), editor_theme()
@@ -261,7 +317,12 @@ def apply_theme(app: QApplication):
 
     ensure_icon_theme(dark)
     app.setStyle("Fusion")
-    app.setPalette(dark_palette() if dark else light_palette())
+    # A Qt színsémáját az app saját témájához rögzítjük: a rendszer (Breeze) futás közbeni
+    # váltása ne írja át a QMenu & társai osztály-palettáját (különben a menü szövege
+    # olvashatatlan lesz, amíg újra nem indul a program).
+    app.styleHints().setColorScheme(Qt.ColorScheme.Dark if dark else Qt.ColorScheme.Light)
+    _apply_palette(app, dark)
+    _watch_system_scheme(app)
     # A QSS-t szándékosan NEM az alkalmazásra tesszük (a Pénzügyi Napló mintájára
     # a főablakra kerül): a KDE saját párbeszédablakai (fájlválasztó) ugyanabban a
     # folyamatban futnak, és az alkalmazás-szintű QSS félig rájuk is hatna –
