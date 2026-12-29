@@ -7,8 +7,11 @@
   (`version_info.py`; a .deb építése a csomagba írja: `packaging/deb/build_deb.sh`).
   Így minden commit utáni build új, nagyobb verzió, az apt magától frissít (`--reinstall` nem kell).
 - A `dev` ágnak nincs külön verziója: ugyanaz a számolás fut rajta, a tag az előzményekből jön.
-- A tag olyan commitra kerül, ami minden ágon az előzmények része (a `dev`-en áthozott commit),
-  NEM az áthozó merge-re vagy egy csak a `main`-en létező commitra.
+- A tag olyan commitra kerül, ami mindhárom ág előzménye (a `dev`-en lévő, már áthozott commit),
+  NEM egy csak a `main`-en vagy `preview`-n létező commitra. A +N a merge commitokat nem számolja,
+  így mindhárom ágon ugyanannyi. Ha egy ág előzménye eltér (régi „Verzió” commitok), előbb
+  `git merge --no-ff main` a `dev`-be (az `app_version.py` csatornája a dev-é marad), és a tag
+  ide kerül.
 - Pusholni csak kérésre (`Projects/CLAUDE.md`); a tagek felmenetelét a ⇅ Szinkronizálás intézi.
 
 ## Commit típusok (a cím előtt: `típus: cím`)
