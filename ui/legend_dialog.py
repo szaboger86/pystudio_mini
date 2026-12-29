@@ -211,6 +211,12 @@ def _sections() -> list[Section]:
                     "Git panel → Áthozás másik ágból",
                 ),
                 (
+                    "Átvitel",
+                    "az aktuális ág commitjai egy másik ágba, ágváltás nélkül",
+                    "merge / cherry-pick",
+                    "Git panel → Átvitel",
+                ),
+                (
                     "mentes/<ág>-<idő>",
                     "mentő ág visszaállítás előtt – ebből bármikor visszahozható",
                     "backup branch",

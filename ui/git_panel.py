@@ -8,7 +8,7 @@ Git panel az oldalsávban (a Mappanézet mellett) – csak helyi műveletek.
     │ [ Commit ]  [ Pillanatkép ]  [ ↻ ]     │
     │ Változások (3)                         │   pipálható, dupla klikk: különbség
     │ Ágak útja:  dev →(2)→ preview →(1)→ main
-    │ [ ⇣ Áthozás: dev → preview (2) ▾ ]     │   git merge (távoli tárolónál: pull)
+    │ [ ⇣ Áthozás ▾ ][ ⇢ Átvitel: dev → preview (2) ▾ ]  ide / innen másik ágba (git merge)
     │ Commitok – dev                         │   jobb klikk: megtekintés, fájl vissza,
     └────────────────────────────────────────┘   visszavonás, új ág innen, visszaállás
 
@@ -62,7 +62,7 @@ from ui.commit_graph import (
 )
 from ui.commit_view import ChangesDialog, commit_content
 from ui.desktop import open_url
-from ui.git import is_valid_branch_name, local_branches
+from ui.git import is_valid_branch_name, local_branches, run_git
 from ui.merge_dialog import MergeDialog
 from ui.settings import remote_mode
 from ui.tag_panel import BADGES_ROLE, TagBadgeDelegate
@@ -102,6 +102,8 @@ class GitPanel(QWidget):
         self.remote_busy: Callable[[str | None], None] = lambda _text: None
         # Haladás a git --progress kimenetéből: (szakasz, százalék, fő szakasz-e)
         self.remote_progress: Callable[[str, int, bool], None] = lambda _p, _v, _m: None
+        # Ágváltás a főablakkal (mentés, nem commitolt változások kezelése, fülek újratöltése)
+        self.switch_branch: Callable[[str], None] = lambda _branch: None
         self.resolve_conflicts: Callable[[list[str]], None] = lambda _files: None
         # ✨ Ellenőrzés: a főablak a jobb oldali AI-panelen futtatja (cím, prompt)
         self.ai_review: Callable[[str, str, str], None] = lambda _title, _prompt, _question: None
@@ -260,9 +262,9 @@ class GitPanel(QWidget):
         # a gombok szürkék – így első ránézésre kiderül, hogy a funkció megvan
 
         # --- ágak útja + commitok
-        self.path_title = QLabel("Helyi ágak – ezen a gépen")
+        self.path_title = QLabel("Helyi ágak – git merge / cherry-pick")
         self.path_title.setToolTip(
-            "Áthozás a gépen lévő ágak között (dev → preview → main). A GitHubhoz nem nyúl –\n"
+            "Áthozás és átvitel a gépen lévő ágak között (git merge / git cherry-pick; dev → preview → main). A GitHubhoz nem nyúl –\n"
             "a GitHubbal a lenti ⇅ Szinkronizálás dolgozik."
         )
         self.path_title.setObjectName("gitSectionTitle")
@@ -279,6 +281,15 @@ class GitPanel(QWidget):
         self.merge_menu.setToolTipsVisible(True)
         self.merge_button.setMenu(self.merge_menu)
         self.merge_button.clicked.connect(self._merge_button_clicked)
+        # Átvitel – az ellenkező irány: a jelenlegi ágból egy másikba, ágváltás nélkül
+        self.send_button = QToolButton()
+        self.send_button.setObjectName("gitSendButton")
+        self.send_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.send_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.send_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.send_menu = QMenu(self.send_button)
+        self.send_menu.setToolTipsVisible(True)
+        self.send_button.setMenu(self.send_menu)
         self.history_label = QLabel("Commitok")
         self.history_label.setObjectName("gitSectionTitle")
         self.history = QTreeWidget()
@@ -306,7 +317,11 @@ class GitPanel(QWidget):
         history_layout.setSpacing(2)
         history_layout.addWidget(self.path_title)
         history_layout.addWidget(self.path_label)
-        history_layout.addWidget(self.merge_button)
+        merge_row = QHBoxLayout()
+        merge_row.setSpacing(4)
+        merge_row.addWidget(self.merge_button, 1)
+        merge_row.addWidget(self.send_button, 2)
+        history_layout.addLayout(merge_row)
 
         # GitHub (távoli tároló): ágak állapota + Letöltés / Frissítés / Feltöltés
         self.remote_box = QWidget()
@@ -320,19 +335,19 @@ class GitPanel(QWidget):
         remote_buttons.setSpacing(4)
         # Fő művelet: ⇅ Szinkronizálás – a projekt MINDEN ága egyszerre (le és fel)
         # Ha a jelenlegi ág még nincs fent: ugyanez a gomb „⇡ Feltöltés: <ág>” (lásd _refresh_remote)
-        self.sync_button = QPushButton("⇅ Szinkronizálás")
+        self.sync_button = QPushButton("⇅ Szinkronizálás (pull / push)")
         self._sync_pushes = False
         self.sync_button.clicked.connect(lambda: self.do_push() if self._sync_pushes else self.do_sync())
         # Haladó, áganként: a ▾ menüben (Letöltés / Frissítés / Feltöltés – csak ez az ág)
-        self.fetch_button = QAction("⇣ Letöltés – csak megnézi, mi van a GitHubon", self)
+        self.fetch_button = QAction("⇣ Letöltés – git fetch (csak megnézi, mi van a GitHubon)", self)
         self.fetch_button.triggered.connect(self.do_fetch)
-        self.pull_button = QAction("⇣ Frissítés – csak ez az ág", self)
+        self.pull_button = QAction("⇣ Frissítés – git pull (csak ez az ág)", self)
         self.pull_button.triggered.connect(self.do_pull)
-        self.push_button = QAction("⇡ Feltöltés – csak ez az ág", self)
+        self.push_button = QAction("⇡ Feltöltés – git push (csak ez az ág)", self)
         self.push_button.triggered.connect(self.do_push)
         self.more_button = QToolButton()
         self.more_button.setText("▾")
-        self.more_button.setToolTip("Áganként: Letöltés / Frissítés / Feltöltés")
+        self.more_button.setToolTip("Áganként: Letöltés (git fetch) / Frissítés (git pull) / Feltöltés (git push)")
         self.more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         more_menu = QMenu(self.more_button)
         more_menu.setToolTipsVisible(True)
@@ -433,7 +448,7 @@ class GitPanel(QWidget):
         self._is_repo = is_repo
         self._update_type_gate()
         for widget in (self.commit_button, self.snapshot_button, self.changes, self.history,
-                       self.merge_button, self.suggest_button, self.review_button):
+                       self.merge_button, self.send_button, self.suggest_button, self.review_button):
             widget.setEnabled(is_repo)
         if not is_repo:
             self.notice.setText("Ez a projekt nem git repó. (Az állapotsor git-gombjával létrehozható.)")
@@ -488,6 +503,7 @@ class GitPanel(QWidget):
             self.path_label.setText(self._branch_html(self.branch or "?"))
             self.path_label.setToolTip("Nincs dev / preview / main ágszerkezet")
         self._refresh_merge_button(root, branches, steps)
+        self._refresh_send_button(root, branches)
         self._refresh_remote(root, branches)
 
         # Commitok
@@ -580,7 +596,7 @@ class GitPanel(QWidget):
                 parts.append(f"{name} {marks}")
         for branch in sorted(on_remote - set(branches)):
             parts.append(f"<i>{branch}</i> <small>(csak fent)</small>")
-        self.remote_label.setText(f"<b>GitHub – távoli tároló</b> ({remote}): " + "  ·  ".join(parts))
+        self.remote_label.setText(f"<b>GitHub – git pull / push</b> ({remote}): " + "  ·  ".join(parts))
         self.remote_label.setToolTip(
             f"{remote}: {url}\n↑ = itt van, még nincs feltöltve · ↓ = a GitHubon van, itt még nincs\n"
             "Az állapot a legutóbbi Letöltés (fetch) szerinti."
@@ -598,16 +614,16 @@ class GitPanel(QWidget):
         self._sync_pushes = current is not None and current not in on_remote
         font = self.sync_button.font()
         if self._sync_pushes:
-            self.sync_button.setText(f"⇡ Feltöltés: {current}")
+            self.sync_button.setText(f"⇡ Feltöltés (push): {current}")
             font.setBold(False)
             tip = (f"A(z) {current} ág még nincs fent a GitHubon – a feltöltéssel létrejön "
                    "(előtte rákérdez).\nFeltöltés után a gomb újra ⇅ Szinkronizálás lesz.")
         else:
             marks = " ".join(m for m in (f"↓{down}" if down else "", f"↑{up}" if up else "") if m)
-            self.sync_button.setText(f"⇅ Szinkronizálás {marks}".strip())
+            self.sync_button.setText(f"⇅ Szinkronizálás (pull / push) {marks}".strip())
             font.setBold(bool(down))  # a GitHubon újabb van (pl. a másik gépről) → kiemelve
             tip = (
-                "Szinkronizálás a GitHubbal (a távoli tárolóval) – minden ág és tag egyszerre:\n"
+                "git pull + git push: szinkronizálás a GitHubbal (a távoli tárolóval) – minden ág és tag egyszerre:\n"
             "ami a GitHubon újabb, lejön; ami itt újabb, felmegy.\n"
             "Előtte megnézheted, mi jönne le: ▾ → ⓘ ág – commitok megtekintése.\n"
                 "Felülírás nincs; ha egy ág mindkét helyen változott, rákérdez.\n"
@@ -1070,21 +1086,21 @@ class GitPanel(QWidget):
                 self.merge_menu.addAction(f"{name}   (nincs új – már áthozva)").setEnabled(False)
 
         if flow:
-            self.merge_button.setText(f"⇣ Helyi áthozás: {flow} → {current} ({counts[flow]})")
+            self.merge_button.setText(f"⇣ Áthozás: {flow} ({counts[flow]})")
             self.merge_button.setToolTip(
                 f"A(z) {flow} helyi ág {counts[flow]} új commitja hozható át ide. Kattints: "
                 "összes (git merge) vagy kiválogatás egyesével (git cherry-pick).\n"
                 "Csak a gépen lévő ágak között – a GitHubról nem tölt le, oda nem tölt fel (arra a lenti ⇅ Szinkronizálás való). A szám a valódi új munka: a már átvitt másolatok, az összefésülő és a csak verziót módosító commitok nélkül."
             )
         elif pending:
-            self.merge_button.setText("⇣ Helyi áthozás másik ágból…")
+            self.merge_button.setText("⇣ Helyi áthozás…")
             self.merge_button.setToolTip(
                 "Egy másik helyi ág új commitjainak áthozása ide: összes (git merge) vagy "
                 "kiválogatás egyesével (git cherry-pick). VSCode: Merge Branch… / Cherry Pick.\n"
                 "Csak a gépen lévő ágak között – a GitHubról nem tölt le, oda nem tölt fel (arra a lenti ⇅ Szinkronizálás való). A szám a valódi új munka: a már átvitt másolatok, az összefésülő és a csak verziót módosító commitok nélkül."
             )
         else:
-            self.merge_button.setText("⇣ Helyi áthozás – nincs mit áthozni")
+            self.merge_button.setText("⇣ Helyi áthozás")
             self.merge_button.setToolTip(
                 f"Minden helyi ág commitjai már benne vannak a(z) {current or '?'} ágban."
             )
@@ -1100,6 +1116,141 @@ class GitPanel(QWidget):
         chosen.setToolTip(f"Jelölőnégyzetes lista: csak a kiválasztott commitok jönnek át ide: {target}")
         chosen.triggered.connect(lambda _c=False: self.do_merge(source, pick=True))
         menu.setToolTipsVisible(True)
+
+    def _refresh_send_button(self, root: Path, branches: list[str]) -> None:
+        """Átvitel gomb: a jelenlegi ágból az út következő ágába (ajánlott), bármelyik másikba,
+        vagy végig az úton. Félbemaradt áthozásnál rejtve van."""
+        self.send_menu.clear()
+        current = self.branch
+        self.send_button.setVisible(not git_ops.operation(root))
+        if not current or git_ops.operation(root):
+            self.send_button.setText("⇢ Átvitel")
+            self.send_button.setEnabled(False)
+            return
+        counts = {b: git_ops.ahead_count(root, current, b) or 0 for b in branches if b != current}
+        steps = git_ops.send_steps(branches, current)
+        flow = steps[0][1] if steps else None
+        if flow and counts[flow]:
+            self._add_send_actions(self.send_menu, current, flow, counts[flow], " – ajánlott")
+        elif flow:
+            self.send_menu.addAction(f"{current} → {flow}   (nincs új – már ott van)").setEnabled(False)
+        rest = [b for b in counts if b != flow]
+        if rest:
+            menu = self.send_menu.addMenu("Átvitel másik ágba…")
+            for name in rest:
+                if counts[name]:
+                    sub = menu.addMenu(f"{current} → {name}   ({counts[name]} új commit)")
+                    self._add_send_actions(sub, current, name, counts[name])
+                else:
+                    menu.addAction(f"{name}   (nincs új – már ott van)").setEnabled(False)
+            menu.setEnabled(any(counts[b] for b in rest))
+        waiting = [git_ops.ahead_count(root, a, b) or 0 for a, b in steps]
+        if len(steps) > 1:
+            self.send_menu.addSeparator()
+            action = self.send_menu.addAction(
+                f"⚡ Végig: {' → '.join([current, *(b for _a, b in steps)])}   ({len(steps)} lépésben) – git merge")
+            action.setToolTip("Az összes hátralévő lépés egymás után; ütközésnél megáll")
+            action.setEnabled(any(waiting))
+            action.triggered.connect(lambda _c=False: self.do_send(steps))
+
+        if flow and counts[flow]:
+            self.send_button.setText(f"⇢ Átvitel: {current} → {flow} ({counts[flow]})")
+        else:
+            self.send_button.setText("⇢ Átvitel…")
+        possible = any(counts.values()) or any(waiting)
+        self.send_button.setEnabled(possible)
+        self.send_button.setToolTip(
+            f"A(z) {current} ág commitjainak átvitele egy másik helyi ágba, ágváltás nélkül: a munkamappa és a "
+            "nyitott fájlok nem változnak.\nCsak a commitolt munka megy át, és csak a gépen – a GitHubra a "
+            "⇅ Szinkronizálás tölt fel." if possible
+            else f"Minden helyi ág tartalmazza már a(z) {current} ág commitjait.")
+
+    def _add_send_actions(self, menu: QMenu, source: str, target: str, count: int, note: str = "") -> None:
+        menu.setToolTipsVisible(True)
+        everything = menu.addAction(f"Összes: {source} → {target} ({count} commit) – git merge{note}")
+        everything.setToolTip(f"Itt maradsz a(z) {source} ágon; a(z) {target} egy „Áthozás” commitot kap")
+        everything.triggered.connect(lambda _c=False: self.do_send([(source, target)]))
+        chosen = menu.addAction(f"Kiválogatás egyesével: {source} → {target}… – git cherry-pick")
+        chosen.setToolTip(f"Jelölőnégyzetes lista: csak a kiválasztott commitok kerülnek át ide: {target}")
+        chosen.triggered.connect(lambda _c=False: self.do_send_pick(source, target))
+
+    def do_send_pick(self, source: str, target: str) -> None:
+        """Átvitel kiválogatással (cherry-pick), ágváltás nélkül; ütközésnél a célág nem változik."""
+        root = self.root
+        if root is None or not self.before_git():
+            return
+        commits = git_ops.incoming_details(root, source, target)
+        if not commits:
+            self.flash(f"Nincs mit átvinni: a(z) {target} már tartalmazza a(z) {source} ágat")
+            return
+        own = [f for f in git_ops.BRANCH_OWN_FILES if (root / f).exists()]
+        dialog = MergeDialog(self, source, target, commits, own, sending=True)
+        if not dialog.exec() or not dialog.selected:
+            return
+        state, out = git_ops.pick_into_other(root, dialog.selected, source, target)
+        self.refresh()
+        if state == "ok":
+            self.flash(f"⇢ {out}")
+        elif state == "conflict":
+            self._send_conflict(source, target, out.splitlines(), [], dialog.selected)
+        else:
+            QMessageBox.warning(self, "Átvitel", f"Nem sikerült: {source} → {target}\n\n{out or 'Ismeretlen hiba'}")
+
+    def do_send(self, steps: list[tuple[str, str]]) -> None:
+        """Átvitel ágváltás nélkül, lépésenként [(forrás, cél), …]; ütközésnél vagy hibánál megáll."""
+        root = self.root
+        if root is None or not self.before_git():
+            return
+        done: list[str] = []
+        for source, target in steps:
+            state, out = git_ops.merge_into_other(root, source, target)
+            if state == "ok":
+                done.append(f"{source} → {target} ({out} commit)")
+            elif state == "conflict":
+                self.refresh()
+                self._send_conflict(source, target, out.splitlines(), done)
+                return
+            elif state == "error":
+                self.refresh()
+                QMessageBox.warning(self, "Átvitel", ("Kész: " + "; ".join(done) + "\n\n" if done else "")
+                                    + f"Nem sikerült: {source} → {target}\n\n{out or 'Ismeretlen hiba'}")
+                return
+        self.refresh()
+        if not done:
+            self.flash("Nincs mit átvinni – a célág már tartalmazza")
+            return
+        left = len(git_ops.changes(root))
+        self.flash("⇢ Átvitve: " + "; ".join(done)
+                   + (f" – {left} nem commitolt változás itt maradt" if left else ""))
+
+    def _send_conflict(self, source: str, target: str, files: list[str], done: list[str],
+                       picked: list[str] | None = None) -> None:
+        """Ütköző átvitel: a célág nem változott; felajánlja az átváltást és ott a szokásos áthozást
+        (picked: kiválogatásnál a kijelölt commitok)."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Átvitel – ütközés")
+        box.setText(("Kész: " + "; ".join(done) + "\n\n" if done else "")
+                    + f"{source} → {target}: ezek a fájlok mindkét ágon változtak, a git nem tudta "
+                    "egyesíteni őket:\n\n" + "\n".join(files))
+        box.setInformativeText(f"A(z) {target} ág nem változott. Átváltsak rá, és ott folytassam az áthozást "
+                               "a megszokott ütközésjavítóval?")
+        go = box.addButton(f"Átváltás: {target}", QMessageBox.ButtonRole.AcceptRole)
+        cancel = box.addButton("Mégse", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        if box.clickedButton() is not go:
+            return
+        self.switch_branch(target)
+        ok, now = run_git(self.root, "symbolic-ref", "--short", "HEAD")
+        if ok and now == target:  # az ágváltás megszakítható (pl. nem commitolt változásoknál)
+            self.branch = target
+            if picked is None:
+                self.do_merge(source, pick=False)
+            else:
+                state, out = git_ops.pick_commits(self.root, picked, source, target)
+                self._handle_operation_result(state, out, out)
 
     def _merge_button_clicked(self) -> None:
         if git_ops.operation(self.root):
@@ -1119,7 +1270,7 @@ class GitPanel(QWidget):
             state, out = git_ops.merge_into_current(root, source, target)
             self._handle_operation_result(state, out, f"Áthozva: {source} → {target} ({count} commit)")
             return
-        commits = git_ops.incoming_details(root, source)
+        commits = git_ops.incoming_details(root, source, target)
         if not commits:
             self.flash(f"Nincs mit áthozni: a(z) {target} már tartalmazza a(z) {source} ágat")
             return

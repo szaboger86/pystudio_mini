@@ -1,5 +1,6 @@
 """Git állapot és helyi ágak kezelése. Szándékosan csak helyi műveletek: nincs push/fetch."""
 
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -27,9 +28,11 @@ class GitInfo:
         return not (self.changed or self.untracked or self.conflicts)
 
 
-def run_git(root: Path, *args: str, timeout: float = 15, strip: bool = True) -> tuple[bool, str]:
+def run_git(root: Path, *args: str, timeout: float = 15, strip: bool = True,
+            env: dict[str, str] | None = None) -> tuple[bool, str]:
     """Git parancs futtatása; (siker, kimenet vagy hibaüzenet).
-    strip=False: nyers kimenet (pl. a "git status" sorai szóközzel kezdődhetnek)."""
+    strip=False: nyers kimenet (pl. a "git status" sorai szóközzel kezdődhetnek).
+    env: a környezeti változók kiegészítése (pl. GIT_INDEX_FILE)."""
     if GIT is None:
         return False, "A git nincs telepítve"
     try:
@@ -38,6 +41,7 @@ def run_git(root: Path, *args: str, timeout: float = 15, strip: bool = True) -> 
             capture_output=True,
             timeout=timeout,
             check=False,
+            env={**os.environ, **env} if env else None,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, str(exc)

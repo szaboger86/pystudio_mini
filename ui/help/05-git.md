@@ -57,10 +57,17 @@ törölje”** (alapból kikapcsolva): a kijelöltek GitHubon lévő párját is
   ágra, vagy biztonsági másolatnak); **Eldobás…** – megerősítés után, végleges.
   A másik ágon félretett szürke, mellette az ág neve; ha ütközik a mostani munkával,
   ütközésjelek kerülnek a fájlba, és a félretett példány megmarad.
-- **Helyi ágak – ezen a gépen**: `dev →(2)→ preview →(0)→ main` – ennyi valódi új commit
+- **Helyi ágak – git merge / cherry-pick**: `dev →(2)→ preview →(0)→ main` – ennyi valódi új commit
   vár **helyi** áthozásra (a GitHubhoz nem nyúl; a már átvitt másolatok, az összefésülő és a
   csak verziót módosító commitok nem számítanak bele);
-  **Áthozás**: egy másik ág commitjainak átvétele (merge).
+  **⇣ Áthozás**: egy másik ág commitjainak átvétele *ide* (merge).
+- **⇢ Átvitel**: a jelenlegi ág commitjai *innen* egy másik ágba, **ágváltás nélkül** – a munkamappa és
+  a nyitott fájlok nem változnak, a nem commitolt munka itt marad. A menüben:
+  **Összes** (`git merge`) vagy **Kiválogatás egyesével…** (`git cherry-pick`, jelölőnégyzetes lista) az út
+  következő ágába (ajánlott); **Átvitel másik ágba…**; és **⚡ Végig**: `dev → preview → main` egy
+  kattintással (`git merge`).
+  Az `app_version.py` a célágé marad. Ütközésnél a célág nem változik: a program felajánlja, hogy
+  átvált rá, és ott a megszokott módon javítható. A GitHubra a ⇅ Szinkronizálás tölt fel.
 - **Commitok**: a listában a címük (előtte zöld jelvényként a tagek), a leírás rámutatva; dupla klikk = megtekintés; jobb klikk: fájl visszaállítása, visszavonás
   új commitban, új ág innen, visszaállás (előtte mentő ág: `mentes/<ág>-<idő>`).
 
