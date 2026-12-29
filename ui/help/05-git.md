@@ -44,6 +44,7 @@ törölje”** (alapból kikapcsolva): a kijelöltek GitHubon lévő párját is
 - **Cím** (kötelező) + **Leírás**, **Commit** – csak a kipipált fájlok kerülnek bele.
   **✨** a Cím mellett: commit üzenet javaslat, **✨ Ellenőrzés**: átnézés commit előtt
   (lásd [AI-segédek](help:ai)).
+- A **Commitok** lista bal szélén a jelenlegi ág gráfja látszik (vonalak: ágak elágazása és összeérése).
 - **⑂ Gráf** (a „Commitok” cím mellett): az összes ág commitjai gráfon, külön ablakban – látszik, hol ágaztak
   el és értek össze, ágak / tagek jelvényekkel. Dupla kattintás: a commit változásai.
 - **Pillanatkép**: minden változás egy kattintással egy „WIP: pillanatkép” commitba.

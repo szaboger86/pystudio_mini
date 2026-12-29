@@ -44,9 +44,9 @@ LIMIT = 500
 LANE_WIDTH = 14
 ROW_HEIGHT = 24
 MAX_LANES = 8  # ennél szélesebb gráfot levág (a legtöbb projektnél 2–5 sáv elég)
-GRAPH_ROLE = Qt.ItemDataRole.UserRole + 1
-REFS_ROLE = Qt.ItemDataRole.UserRole + 2
-SHA_ROLE = Qt.ItemDataRole.UserRole + 3
+GRAPH_ROLE = Qt.ItemDataRole.UserRole + 21
+REFS_ROLE = Qt.ItemDataRole.UserRole + 22
+SHA_ROLE = Qt.ItemDataRole.UserRole + 23
 
 LANE_COLORS = ("#3B82F6", "#22A06B", "#E5873C", "#B45FD0", "#D6477F", "#14A3B8", "#C9A227", "#6B7FD7")
 
