@@ -770,7 +770,9 @@ class ClaudePanel(QFrame):
         self.context_button = QToolButton()
         self.context_button.setText("@ Aktív fájl")
         self.context_button.setToolTip(
-            "Az aktív fájl (és a kijelölt sorok) hivatkozásának beszúrása – Claude elolvassa"
+            "Ritkán kell: beszúrja a szerkesztőben nyitott fájl (és a kijelölt sorok) "
+            "hivatkozását, pl. @src/app.py#L10-20 – Claude ebből tudja, melyik fájlról van szó. "
+            "Általában elég a fájl nevét beleírni az üzenetbe."
         )
         self.context_button.clicked.connect(self.insert_context)
         bottom.addWidget(self.context_button)
@@ -1595,8 +1597,10 @@ class ClaudePanel(QFrame):
                 hint = (
                     f"Kérdezz vagy adj feladatot Claude-nak a(z) <b>{html.escape(self.root.name)}</b> "
                     "projektben. Olvashatja a fájlokat; írni és parancsot futtatni a lenti módtól "
-                    "függően, engedéllyel tud.<br><br>Tipp: <b>@ Aktív fájl</b> – a szerkesztőben "
-                    "nyitott fájl (és a kijelölt sorok) hivatkozása."
+                    "függően, engedéllyel tud.<br><br>Tipp: a fájlokat elég a nevükön "
+                    "említeni; ha pontosan a szerkesztőben nyitott fájlra (vagy kijelölt sorokra) "
+                    "gondolsz, használd az <b>@ Aktív fájl</b> gombot. Képernyőképet Ctrl+V-vel "
+                    "vagy a gemkapocs gombbal csatolhatsz."
                 )
             return f'<p style="color:{dim}">{hint}</p>'
         parts = []
