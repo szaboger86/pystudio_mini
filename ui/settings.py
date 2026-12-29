@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QMessageBox,
     QPlainTextEdit,
@@ -35,6 +36,8 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStackedWidget,
     QTabWidget,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -45,6 +48,7 @@ from ui import (
     claude_history,
     claude_mcp,
     claude_panel,
+    claude_storage,
     explain,
     fonts,
     indent,
@@ -1030,9 +1034,89 @@ class SettingsDialog(QDialog):
         history_row.addStretch(1)
         box.addLayout(history_row)
 
+        self._build_claude_storage(box)
+
         box.addWidget(self._create_section_title("Ha Claude egy mentetlen fület módosít"))
         self._radios_with_hints(page, box, claude_panel.DIRTY_TAB_MODES, claude_panel.dirty_tab_mode(),
                                 lambda key: claude_panel.set_pref("dirty_tab", key))
+
+    def _build_claude_storage(self, box: QVBoxLayout) -> None:
+        """Beszélgetések tárhelye projektenként (ui/claude_storage.py): méret és törlés."""
+        box.addWidget(self._create_section_title("Beszélgetések tárhelye projektenként"))
+        box.addWidget(
+            self._create_description_label(
+                "A Claude Code minden beszélgetést naplóz a gépen (~/.claude/projects) – ebből folytat a "
+                "„visszatérés” –, a PyStudio pedig külön megjegyzi a panel listáját. Évek alatt ez sok "
+                "gigabájt lehet. A törlés a projekt kijelölt beszélgetéseit viszi el mindkét helyről "
+                "(visszavonhatatlan); Claude emlékeit (memory) nem érinti."
+            )
+        )
+        tree = QTreeWidget()
+        tree.setRootIsDecorated(False)
+        tree.setColumnCount(4)
+        tree.setHeaderLabels(["Projekt", "Beszélgetés", "Claude Code napló", "Összesen"])
+        tree.setMinimumHeight(190)
+        header = tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in (1, 2, 3):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        box.addWidget(tree)
+        summary = QLabel()
+        summary.setObjectName("settingsDescriptionLabel")
+        box.addWidget(summary)
+
+        def fill() -> None:
+            tree.clear()
+            projects = claude_storage.scan()
+            for project in projects:
+                item = QTreeWidgetItem([
+                    project.label, str(len(project.sessions)),
+                    claude_storage.human_size(project.log_size), claude_storage.human_size(project.total),
+                ])
+                item.setData(0, Qt.ItemDataRole.UserRole, project)
+                item.setToolTip(0, str(project.path or project.folder))
+                for column in (1, 2, 3):
+                    item.setTextAlignment(column, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                tree.addTopLevelItem(item)
+            total = sum(p.total for p in projects)
+            summary.setText(f"{len(projects)} projekt, összesen {claude_storage.human_size(total)}")
+
+        def delete_selected() -> None:
+            item = tree.currentItem()
+            if item is None:
+                return
+            project = item.data(0, Qt.ItemDataRole.UserRole)
+            dialog = QMessageBox(self)
+            dialog.setIcon(QMessageBox.Icon.Warning)
+            dialog.setWindowTitle("Beszélgetések törlése")
+            dialog.setText(
+                f"{project.label}\n{len(project.sessions)} beszélgetés, {claude_storage.human_size(project.total)}.\n\n"
+                "Mit töröljek? Visszavonhatatlan; a most megnyitott beszélgetés sem folytatható utána."
+            )
+            old = dialog.addButton("30 napnál régebbieket", QMessageBox.ButtonRole.AcceptRole)
+            everything = dialog.addButton("Mindet", QMessageBox.ButtonRole.DestructiveRole)
+            dialog.addButton("Mégse", QMessageBox.ButtonRole.RejectRole)
+            dialog.exec()
+            clicked = dialog.clickedButton()
+            if clicked not in (old, everything):
+                return
+            count, freed = claude_storage.delete(project, 30 if clicked is old else None)
+            fill()
+            summary.setText(f"{count} beszélgetés törölve, {claude_storage.human_size(freed)} szabadult fel.  "
+                            + summary.text())
+
+        row = QHBoxLayout()
+        refresh = QPushButton("⟳ Frissítés")
+        refresh.clicked.connect(fill)
+        row.addWidget(refresh)
+        delete = QPushButton("Törlés…")
+        delete.setToolTip("A kijelölt projekt beszélgetéseinek törlése (rákérdez)")
+        delete.clicked.connect(delete_selected)
+        row.addWidget(delete)
+        row.addStretch(1)
+        box.addLayout(row)
+        fill()
 
     # --- MCP-szerverek
 
