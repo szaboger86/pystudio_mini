@@ -52,6 +52,14 @@ from PySide6.QtWidgets import (
 )
 
 from ui import ai, commit_types, git_ops, git_tags, github_setup
+from ui.commit_graph import (
+    GRAPH_ROLE,
+    LANE_WIDTH,
+    CommitGraphDialog,
+    GraphDelegate,
+    layout_rows,
+    load_commits,
+)
 from ui.commit_view import ChangesDialog, commit_content
 from ui.desktop import open_url
 from ui.git import is_valid_branch_name, local_branches
@@ -277,15 +285,18 @@ class GitPanel(QWidget):
         self.history.setObjectName("gitHistory")
         self.history.setHeaderHidden(True)
         self.history.setRootIsDecorated(False)
-        self.history.setColumnCount(2)
+        # Oszlopok: 0 = gráf (a commit azonosítója is itt van), 1 = cím, 2 = idő
+        self.history.setColumnCount(3)
+        self.history.setItemDelegateForColumn(0, GraphDelegate(self.history))
         self._badge_delegate = TagBadgeDelegate(self.history)
         self._badge_delegate.clicked.connect(lambda name: self.show_tag(name))
-        self.history.setItemDelegateForColumn(0, self._badge_delegate)
+        self.history.setItemDelegateForColumn(1, self._badge_delegate)
         # Az üzenet kapja a teljes maradék szélességet, az idő csak amennyi kell
         header = self.history.header()
         header.setStretchLastSection(False)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.history.itemDoubleClicked.connect(lambda item, _c: self._show_commit(item.data(0, SHA_ROLE)))
         self.history.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.history.customContextMenuRequested.connect(self._history_menu)
@@ -344,7 +355,17 @@ class GitPanel(QWidget):
         self._remote_job: QProcess | None = None
         self._auto_fetched: Path | None = None  # melyik projektnél volt már csendes letöltés
         history_layout.addSpacing(4)
-        history_layout.addWidget(self.history_label)
+        graph_button = QToolButton()
+        graph_button.setText("⑂ Gráf")
+        graph_button.setAutoRaise(True)
+        graph_button.setToolTip("A commitok gráfja külön ablakban: az ágak elágazása és összeérése, "
+                                "ág- és tagjelvények (minden ág egyszerre).")
+        graph_button.clicked.connect(self.open_graph)
+        history_title = QHBoxLayout()
+        history_title.setContentsMargins(0, 0, 0, 0)
+        history_title.addWidget(self.history_label, 1)
+        history_title.addWidget(graph_button)
+        history_layout.addLayout(history_title)
         history_layout.addWidget(self.history)
 
         splitter = QSplitter(Qt.Orientation.Vertical)
@@ -476,20 +497,26 @@ class GitPanel(QWidget):
         for tag in git_tags.tags(root, with_branches=False):
             if tag.state != git_tags.REMOTE_ONLY:
                 tags_by_commit.setdefault(tag.commit, []).append(tag)
-        for info in git_ops.history(root):
+        # A gráf sávjai: ugyanabból a (topológikus) sorrendből, mint a lista
+        graph = layout_rows(load_commits(root, all_branches=False, limit=200))
+        lanes = max((max(len(r.top), len(r.bottom), r.col + 1) for r in graph), default=1)
+        self.history.setColumnWidth(0, 16 + min(lanes, 5) * LANE_WIDTH)
+        for number, info in enumerate(git_ops.history(root)):
             # A tagek külön jelvényt kapnak, itt csak az ágnevek
             refs = ", ".join(r.replace("HEAD -> ", "") for r in info.refs.split(", ")
                              if r and r != "HEAD" and not r.startswith(("tag: ", "refs/")))
             tags = tags_by_commit.get(info.sha, [])
             # A listában csak a cím; a leírás rámutatásra (buboréksúgó)
-            item = QTreeWidgetItem([f"[{refs}]  {info.title}" if refs else info.title, info.when])
+            item = QTreeWidgetItem(["", f"[{refs}]  {info.title}" if refs else info.title, info.when])
             item.setData(0, SHA_ROLE, info.sha)
-            item.setData(0, BADGES_ROLE, [tag.name for tag in tags])
+            if number < len(graph):
+                item.setData(0, GRAPH_ROLE, graph[number])
+            item.setData(1, BADGES_ROLE, [tag.name for tag in tags])
             tip = _commit_tooltip(info, tags)
-            item.setToolTip(0, tip)
-            item.setToolTip(1, tip)
+            for column in range(3):
+                item.setToolTip(column, tip)
             if info.subject.startswith("WIP:"):
-                item.setForeground(0, color("placeholder"))
+                item.setForeground(1, color("placeholder"))
             self.history.addTopLevelItem(item)
 
     # ------------------------------------------------------------- GitHub
@@ -1558,6 +1585,20 @@ class GitPanel(QWidget):
             return
         ok, out = git_ops.discard(self.root, change)
         self._result(ok, out, f"Elvetve: {change.path}")
+
+    def open_graph(self) -> None:
+        """Commit-gráf külön, nem modális ablakban (egy példány; újranyitva frissül)."""
+        if self.root is None or not (self.root / ".git").exists():
+            self.flash("Ez a projekt nem git repó")
+            return
+        dialog = getattr(self, "_graph_dialog", None)
+        if dialog is None or dialog._root != self.root:
+            dialog = self._graph_dialog = CommitGraphDialog(self.window(), self.root)
+        else:
+            dialog.reload()
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
 
     def _show_commit(self, sha: str):
         ChangesDialog(self, f"Commit {sha[:7]}", **commit_content(self.root, sha)).exec()

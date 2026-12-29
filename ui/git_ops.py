@@ -136,7 +136,8 @@ def human_time(timestamp: int, now: float | None = None) -> str:
 
 
 def history(root: Path, limit: int = 200) -> list[CommitInfo]:
-    return _log(root, f"-n{limit}")
+    # --topo-order: ugyanaz a sorrend, amin a commit-gráf (ui/commit_graph.py) a sávokat kiosztja
+    return _log(root, "--topo-order", f"-n{limit}")
 
 
 def commit_info(root: Path, sha: str) -> CommitInfo | None:
