@@ -50,7 +50,8 @@ LOQ) között is ott folytatható a munka, ahol abbahagytad – GitHubon kereszt
 
 - Állapotsor: ág, módosított / új / ütköző fájlok, ↑ ↓ a GitHubhoz képest
 - Git panel: commit (cím + leírás), pillanatkép, változások különbséggel
-- Helyi ágak útja: dev → preview → main, helyi áthozás (merge) és kiválogatás (cherry-pick) –
+- Helyi ágak útja: dev → preview → main, helyi áthozás (merge) és kiválogatás (cherry-pick),
+  **átvitel** másik ágba ágváltás nélkül (összes, kiválogatás, vagy végig az úton) –
   a számláló csak a valódi új munkát mutatja (másolat, merge, csak-verzió nélkül);
   az `app_version.py` ágonként saját (csatorna, verzió)
 - Ágmenü: helyi | GitHub oszlop, eltérő commitok összehasonlítása, ág törlése

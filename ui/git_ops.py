@@ -13,6 +13,8 @@ Git-műveletek a Git panelhez – kizárólag HELYI műveletek (nincs push / fet
     mentő ág készül (mentes/<ág>-<időpont>), így semmi nem vész el
   - merge_into_current / abort_merge: áthozás egy másik helyi ágból (git merge;
     távoli tárolónál ez lenne a pull); az app_version.py a célág sajátja marad
+  - merge_into_other: átvitel a jelenlegi ágból egy másik helyi ágba, ágváltás nélkül
+    (git merge-tree); pick_into_other: ugyanez kiválogatott commitokkal (cherry-pick); send_steps: a hátralévő út (dev → preview → main)
   - incoming_details / pick_commits: csak a kijelölt commitok áthozása (git cherry-pick)
   - operation / finish_operation / abort_operation: félbemaradt áthozás vagy kiválogatás
   - switch / stash_and_switch / migrate_and_switch / force_switch: ágváltás
@@ -24,6 +26,7 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 import time
 from dataclasses import dataclass
 from itertools import pairwise
@@ -601,9 +604,9 @@ def conflicted_files(root: Path) -> list[str]:
     return out.splitlines() if ok and out else []
 
 
-def incoming_commits(root: Path, source: str) -> list[str]:
-    """A source ág azon commitjai (rövid formában), amik az aktuális ágon még nincsenek."""
-    ok, out = run_git(root, "log", "--format=%h  %s", "--right-only", "--cherry-pick", f"HEAD...{source}")
+def incoming_commits(root: Path, source: str, target: str = "HEAD") -> list[str]:
+    """A source ág azon commitjai (rövid formában), amik a target (alapból az aktuális) ágon még nincsenek."""
+    ok, out = run_git(root, "log", "--format=%h  %s", "--right-only", "--cherry-pick", f"{target}...{source}")
     return out.splitlines() if ok and out else []
 
 
@@ -636,6 +639,122 @@ def merge_into_current(root: Path, source: str, target: str) -> tuple[str, str]:
         return "conflict", "\n".join(conflicts)
     ok, out = run_git(root, "commit", "-m", f"Áthozás: {source} → {target}")
     return ("ok", "") if ok else ("error", out)
+
+
+def send_steps(branches: list[str], current: str | None) -> list[tuple[str, str]]:
+    """A dev → preview → main út hátralévő lépései a jelenlegi ágtól: [(forrás, cél), …]."""
+    present = [b for b in FLOW if b in branches]
+    return list(pairwise(present[present.index(current):])) if current in present else []
+
+
+def _merged_tree(root: Path, ours: str, theirs: str, base: str | None = None) -> tuple[str, str]:
+    """A két commit összefésült fája a munkamappa érintése nélkül (git merge-tree); az "ours" saját
+    fájljai (BRANCH_OWN_FILES) maradnak. base: a közös alap (cherry-picknél a commit szülője).
+    ("ok", fa) | ("conflict", ütköző fájlok) | ("error", üzenet)."""
+    ok, out = run_git(root, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",
+                      *([f"--merge-base={base}"] if base else []), ours, theirs)
+    # Kimenet: a fa azonosítója, utána (ütközésnél, 1-es kilépési kóddal) az ütköző fájlok
+    tree, *conflicts = [part for part in out.split("\0") if part] or [""]
+    if not re.fullmatch(r"[0-9a-f]{40,64}", tree):
+        return "error", out
+    own = {}
+    for path in BRANCH_OWN_FILES:
+        found, entry = run_git(root, "ls-tree", ours, "--", path)
+        if found and entry:
+            mode, _kind, blob = entry.split("\t")[0].split()
+            own[path] = f"{mode},{blob},{path}"
+    conflicts = [path for path in conflicts if path not in own]
+    if conflicts:
+        return "conflict", "\n".join(conflicts)
+    if not ok and not own:
+        return "error", out
+    if not own:
+        return "ok", tree
+    # A saját fájlok vissza a fába – ideiglenes indexben, a valódihoz nem nyúlva
+    with tempfile.TemporaryDirectory(prefix="pystudio-git-") as folder:
+        env = {"GIT_INDEX_FILE": str(Path(folder) / "index")}
+        for args in (["read-tree", tree],
+                     *(["update-index", "--add", "--cacheinfo", entry] for entry in own.values()),
+                     ["write-tree"]):
+            ok, out = run_git(root, *args, env=env)
+            if not ok:
+                return "error", out
+    return "ok", out
+
+
+def _send_target(root: Path, target: str) -> tuple[bool, str]:
+    """(True, a célág commitja), ha az ág innen módosítható; különben (False, miért nem)."""
+    other = worktree_using(root, target)
+    if other is not None:
+        return False, (f"A(z) {target} ág ki van véve egy másik munkamappában (git worktree):\n{other}\n\n"
+                       "Amíg ott használatban van, innen nem módosítható.")
+    return run_git(root, "rev-parse", "--verify", f"refs/heads/{target}")
+
+
+def merge_into_other(root: Path, source: str, target: str) -> tuple[str, str]:
+    """Átvitel: a source ág összefésülése egy NEM kivett target ágba, ágváltás nélkül. A munkamappa
+    és a nem commitolt változások érintetlenek; a target saját fájljai (BRANCH_OWN_FILES) maradnak.
+    Állapot: "ok" | "uptodate" | "conflict" | "error". Ütközésnél semmi nem változik."""
+    ok, old = _send_target(root, target)
+    if not ok:
+        return "error", old
+    ok, new = run_git(root, "rev-parse", "--verify", f"refs/heads/{source}")
+    if not ok:
+        return "error", new
+    if not incoming_commits(root, source, target):
+        return "uptodate", f"Nincs mit átvinni: a(z) {target} ág már tartalmazza a(z) {source} ágat."
+    count = ahead_count(root, source, target) or 0
+    state, tree = _merged_tree(root, old, new)
+    if state != "ok":
+        return state, tree
+    ok, commit_sha = run_git(root, "commit-tree", tree, "-p", old, "-p", new,
+                             "-m", f"Áthozás: {source} → {target} ({count} commit)")
+    if not ok:
+        return "error", commit_sha
+    # Az "old" miatt csak akkor lép, ha az ág közben nem változott
+    ok, out = run_git(root, "update-ref", "-m", f"átvitel: {source}", f"refs/heads/{target}", commit_sha, old)
+    return ("ok", str(count)) if ok else ("error", out)
+
+
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # az első (szülő nélküli) commit alapja
+
+
+def pick_into_other(root: Path, shas: list[str], source: str, target: str) -> tuple[str, str]:
+    """Kiválogatás (cherry-pick) egy NEM kivett target ágba, ágváltás nélkül; a legrégebbi előbb.
+    Az eredeti üzenet és szerző megmarad. Mindet vagy semmit: ütközésnél a target nem változik.
+    Állapot: "ok" (összegzés) | "conflict" (ütköző fájlok) | "error"."""
+    ok, old = _send_target(root, target)
+    if not ok:
+        return "error", old
+    tip, done, skipped = old, 0, []
+    for sha in shas:
+        has_parent, parent = run_git(root, "rev-parse", "--verify", "-q", f"{sha}^")
+        state, tree = _merged_tree(root, tip, sha, parent if has_parent else EMPTY_TREE)
+        if state != "ok":
+            return state, tree
+        if run_git(root, "rev-parse", f"{tip}^{{tree}}") == (True, tree):
+            skipped.append(sha[:7])  # pl. csak az app_version.py-t módosította – az a célágé marad
+            continue
+        ok, info = run_git(root, "log", "-1", "--format=%an%x1f%ae%x1f%aI%x1f%B", sha)
+        if not ok:
+            return "error", info
+        name, email, date, message = info.split("\x1f", 3)
+        ok, out = run_git(root, "commit-tree", tree, "-p", tip, "-m", message.strip(),
+                          env={"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email, "GIT_AUTHOR_DATE": date})
+        if not ok:
+            return "error", out
+        tip = out
+        done += 1
+    if tip != old:
+        ok, out = run_git(root, "update-ref", "-m", f"kiválogatás: {source}", f"refs/heads/{target}", tip, old)
+        if not ok:
+            return "error", out
+    for sha in shas:
+        _remember_picked(root, target, sha)
+    summary = f"{done} commit átkerült: {source} → {target}"
+    if skipped:
+        summary += f" (kihagyva, mert a célágon nem változtatna: {', '.join(skipped)})"
+    return "ok", summary
 
 
 def abort_merge(root: Path) -> tuple[bool, str]:
@@ -744,15 +863,15 @@ class IncomingCommit:
     is_merge: bool     # összefésülő commit – csak a teljes áthozással jön át
 
 
-def incoming_details(root: Path, source: str) -> list[IncomingCommit]:
-    """A source ág még át nem hozott commitjai, a legújabb elöl."""
+def incoming_details(root: Path, source: str, target: str) -> list[IncomingCommit]:
+    """A source ág commitjai, amik a target ágon még nincsenek, a legújabb elöl."""
     fmt = "%H%x1f%h%x1f%s%x1f%b%x1f%at%x1f%P%x1e"
     ok, out = run_git(root, "log", f"--format={fmt}", "--right-only", "--cherry-pick",
-                      f"HEAD...{source}", strip=False)
+                      f"{target}...{source}", strip=False)
     if not ok:
         return []
     # Csak a valódi új munka (mint az Áthozás számlálója): másolat, merge, csak-verzió nélkül
-    wanted = set(new_work(root, "HEAD", source) or [])
+    wanted = set(new_work(root, target, source) or [])
     items = []
     for record in out.split("\x1e"):
         fields = record.strip("\n").split("\x1f")

@@ -337,8 +337,8 @@ class TagPanel(QWidget):
     def _update_push_button(self) -> None:
         waiting = [t.name for t in self._tags if t.state == LOCAL_ONLY]
         self.push_button.setVisible(self._can_push())
-        self.push_button.setText(f"⇡ Feltöltés ({len(waiting)})" if waiting else "Minden tag fent van ✓"
-                                 if self._tags else "⇡ Feltöltés")
+        self.push_button.setText(f"⇡ Feltöltés – git push ({len(waiting)})" if waiting else "Minden tag fent van ✓"
+                                 if self._tags else "⇡ Feltöltés – git push")
         self.push_button.setEnabled(bool(waiting) and not self.git_panel.busy)
         self.push_button.setToolTip(
             "Csak a tagek feltöltése (git push). A ⇅ Szinkronizálás is felviszi őket."
@@ -474,7 +474,7 @@ class TagPanel(QWidget):
         menu.addAction("Új ág innen…").triggered.connect(lambda: self.git_panel._branch_here(tag.commit))
         if self._can_push():
             if tag.state == LOCAL_ONLY:
-                push = menu.addAction("⇡ Feltöltés a GitHubra…")
+                push = menu.addAction("⇡ Feltöltés a GitHubra – git push…")
                 push.setEnabled(not self.git_panel.busy)
                 push.triggered.connect(lambda: self._push([tag.name]))
             elif tag.state == REMOTE_ONLY:
