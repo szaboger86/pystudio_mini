@@ -29,6 +29,7 @@ from PySide6.QtGui import (
     QShortcut,
 )
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QHBoxLayout,
     QHeaderView,
@@ -50,7 +51,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ui import ai, git_ops, git_tags, github_setup
+from ui import ai, commit_types, git_ops, git_tags, github_setup
 from ui.commit_view import ChangesDialog, commit_content
 from ui.desktop import open_url
 from ui.git import is_valid_branch_name, local_branches
@@ -113,6 +114,20 @@ class GitPanel(QWidget):
             "A commit címe = az üzenet első sora; ez látszik a listákban a rövid azonosító "
             "(pl. 81cba08) mellett. Enter: tovább a leírásra, Ctrl+Enter: Commit."
         )
+        # Típus (feat / fix / …) a cím előtt: amíg nincs kiválasztva, a Cím és a Leírás zárolt
+        self.type_box = QComboBox()
+        self.type_box.setObjectName("gitCommitType")
+        self.type_box.addItem("típus…", "")
+        self.type_box.setItemData(0, "Előbb válaszd ki, mi változott – utána írhatod a címet és a leírást.",
+                                  Qt.ItemDataRole.ToolTipRole)
+        for key, hint in commit_types.TYPES:
+            self.type_box.addItem(key, key)
+            self.type_box.setItemData(self.type_box.count() - 1, hint, Qt.ItemDataRole.ToolTipRole)
+        self.type_box.setToolTip("A commit típusa – a címbe „típus: cím” alakban kerül. "
+                                 "Súgó → Jelek és rövidítések → Commit típusok.")
+        self.type_box.currentIndexChanged.connect(lambda _i: self._update_type_gate())
+        self.title_edit.textChanged.connect(lambda _t: self._update_type_gate())
+        self._is_repo = False
         self.message = QPlainTextEdit()
         self.message.setObjectName("gitCommitMessage")
         self.message.setPlaceholderText("Leírás (opcionális)… (Ctrl+Enter = Commit)")
@@ -348,6 +363,7 @@ class GitPanel(QWidget):
         layout.setSpacing(6)
         title_row = QHBoxLayout()
         title_row.setSpacing(2)
+        title_row.addWidget(self.type_box)
         title_row.addWidget(self.title_edit, 1)
         title_row.addWidget(self.suggest_button)
         layout.addLayout(title_row)
@@ -393,7 +409,9 @@ class GitPanel(QWidget):
         self._stale = False
         root = self.root
         is_repo = root is not None and (root / ".git").exists()
-        for widget in (self.title_edit, self.message, self.commit_button, self.snapshot_button, self.changes, self.history,
+        self._is_repo = is_repo
+        self._update_type_gate()
+        for widget in (self.commit_button, self.snapshot_button, self.changes, self.history,
                        self.merge_button, self.suggest_button, self.review_button):
             widget.setEnabled(is_repo)
         if not is_repo:
@@ -1217,7 +1235,7 @@ class GitPanel(QWidget):
             )
             if answer_box != QMessageBox.StandardButton.Yes:
                 return
-        self.title_edit.setText(title)
+        self.set_title(title)
         self.message.setPlainText(body)
         self.title_edit.setFocus()
         self.flash("✨ Javaslat kitöltve – nézd át, írd át, ha kell, és Commit")
@@ -1277,13 +1295,38 @@ class GitPanel(QWidget):
         self.ai_review(f"✨ Ellenőrzés – {rel_path}", ai.file_review_prompt(rel_path, text),
                        f"{rel_path}: a teljes fájl ({len(text.splitlines())} sor), nem változott.")
 
+    def _update_type_gate(self) -> None:
+        """Típus kiválasztása előtt a Cím és a Leírás zárolt (ha a beállítás be van kapcsolva).
+        Automatikus cím (Áthozás: …) vagy már kitöltött cím (✨ javaslat) esetén nem zárol."""
+        use = commit_types.types_enabled()
+        self.type_box.setVisible(use)
+        free = (not use or bool(self.type_box.currentData())
+                or commit_types.is_exempt(self.title_edit.text())
+                or bool(commit_types.split_type(self.title_edit.text())[0]))
+        for field in (self.title_edit, self.message):
+            field.setEnabled(self._is_repo and free)
+        self.type_box.setEnabled(self._is_repo)
+
+    def set_title(self, title: str) -> None:
+        """Cím beállítása kívülről: egy „feat: …” előtag a legördülőbe kerül."""
+        kind, rest = commit_types.split_type(title)
+        if kind in commit_types.KEYS and commit_types.types_enabled():
+            self.type_box.setCurrentIndex(self.type_box.findData(kind))
+            self.title_edit.setText(rest)
+        else:  # „feat!: …” (törés) vagy kikapcsolt beállítás: a cím egészben marad
+            self.title_edit.setText(title)
+
     def clear_message(self) -> None:
         self.title_edit.clear()
         self.message.clear()
+        self.type_box.setCurrentIndex(0)
 
     def commit_message(self) -> str:
-        """Cím + (üres sor) + leírás – a git commitüzenet szokásos felépítése."""
+        """Típus + cím + (üres sor) + leírás – a git commitüzenet szokásos felépítése."""
         title = self.title_edit.text().strip()
+        kind = self.type_box.currentData() if commit_types.types_enabled() else ""
+        if kind and not commit_types.split_type(title)[0]:
+            title = f"{kind}: {title}"
         body = self.message.toPlainText().strip()
         return f"{title}\n\n{body}" if body else title
 
@@ -1291,6 +1334,12 @@ class GitPanel(QWidget):
         if git_ops.operation(self.root) == "pick":
             # Kiválogatás közben a commit az eredeti címmel/leírással megy, és folytatódik a sor
             self.do_finish_merge()
+            return
+        if (commit_types.types_enabled() and not self.type_box.currentData()
+                and not commit_types.is_exempt(self.title_edit.text())
+                and not commit_types.split_type(self.title_edit.text())[0]):
+            self.type_box.setFocus()
+            self.flash("Előbb válaszd ki a commit típusát (feat, fix, docs, refactor, chore)")
             return
         if not self.title_edit.text().strip():
             self.title_edit.setFocus()

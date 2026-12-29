@@ -1205,6 +1205,9 @@ class SettingsDialog(QDialog):
         return page
 
     def _build_git_page(self) -> QWidget:
+        # Helyben importálva: a commit_types maga is a settings-et használja (körkörös import)
+        from ui import commit_types
+
         page, layout = self._new_page()
         layout.addWidget(self._create_page_title("Git"))
         layout.addWidget(
@@ -1232,6 +1235,19 @@ class SettingsDialog(QDialog):
                 "A Git panel „GitHubra tétel…” gombja ezt lépésről lépésre végigvezeti."
             )
         )
+
+        layout.addWidget(self._create_section_title("Commit típusa"))
+        layout.addWidget(
+            self._create_description_label(
+                "A Git panelen a cím előtt egy legördülő kéri a típust (feat, fix, docs, refactor, chore): "
+                "a commit „típus: cím” alakú lesz, és a kiadáskor ebből látszik, mi új funkció, mi javítás. "
+                "Típus nélkül a Cím és a Leírás nem tölthető ki."
+            )
+        )
+        types_box = QCheckBox("Commit típus választása (alapértelmezett: be)")
+        types_box.setChecked(commit_types.types_enabled())
+        types_box.toggled.connect(lambda on: self._set("git/commit_types", on, appearance=False))
+        layout.addWidget(types_box)
 
         layout.addWidget(self._create_section_title("Ágváltás nem commitolt változásokkal"))
         layout.addWidget(

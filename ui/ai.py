@@ -279,7 +279,9 @@ def commit_prompt(diff: str, subjects: list[str], truncated: bool) -> str:
     return (
         "Írj git commit üzenetet az alábbi változásokhoz.\n\n"
         "Formátum PONTOSAN így, más szöveg nélkül:\n"
-        "1. sor: a cím, legfeljebb 72 karakter, a korábbi commitok stílusában\n"
+        "1. sor: a cím, legfeljebb 72 karakter, a korábbi commitok stílusában, a típussal kezdve: "
+        "„típus: cím” – a típus feat (új funkció), fix (hibajavítás), docs (csak szöveg/súgó/tooltip), "
+        "refactor (átszervezés, működés nélkül) vagy chore (build, csomagolás, takarítás) lehet\n"
         "2. sor: üres\n"
         "utána 1–6 rövid felsoroláspont („- ”-tel), hogy mi változott és miért.\n"
         "Ne használj Markdown-kiemelést, idézőjelet a cím körül, és ne írj „Co-Authored-By” sort."

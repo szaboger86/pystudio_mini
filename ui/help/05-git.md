@@ -38,6 +38,9 @@ törölje”** (alapból kikapcsolva): a kijelöltek GitHubon lévő párját is
 
 ## Git panel (bal ikonsor → Git)
 
+- **Típus** (feat, fix, docs, refactor, chore) – a cím előtti legördülő; amíg nincs kiválasztva, a Cím és a
+  Leírás zárolt. A commit „típus: cím” alakú lesz; a jelentésük: [Jelek és rövidítések](legend:commit).
+  A verziót ebből és a tagekből számolja a program, kézzel nem kell emelni. Kikapcsolható: Beállítások → Git.
 - **Cím** (kötelező) + **Leírás**, **Commit** – csak a kipipált fájlok kerülnek bele.
   **✨** a Cím mellett: commit üzenet javaslat, **✨ Ellenőrzés**: átnézés commit előtt
   (lásd [AI-segédek](help:ai)).
