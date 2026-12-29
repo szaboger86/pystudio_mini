@@ -583,6 +583,7 @@ class ClaudePanel(QFrame):
     """A főablak jobb szélén megjelenő Claude Code beszélgetőpanel."""
 
     close_requested = Signal()
+    float_requested = Signal()  # ⧉: önálló ablakba / vissza a főablakba
     goto_requested = Signal(str, int)  # projekt-relatív út, sor (1-től)
     files_changed = Signal(list)  # abszolút utak, amiket Claude módosított
     turn_finished = Signal()
@@ -671,6 +672,11 @@ class ClaudePanel(QFrame):
         self.more_menu.aboutToShow.connect(self._fill_more_menu)
         self.more_button.setMenu(self.more_menu)
         top.addWidget(self.more_button)
+        self.float_button = QToolButton()
+        self.float_button.setAutoRaise(True)
+        self.float_button.clicked.connect(self.float_requested)
+        top.addWidget(self.float_button)
+        self.set_floating(False)
         close_button = QToolButton()
         close_button.setText("✕")
         close_button.setToolTip("Panel bezárása (Nézet → Claude Code panel)")
@@ -1415,6 +1421,14 @@ class ClaudePanel(QFrame):
         else:
             return
         self._refresh_choice_buttons()
+
+    def set_floating(self, floating: bool) -> None:
+        """A ⧉ gomb felirata: dokkolva „önálló ablak”, önálló ablakban „vissza a főablakba”."""
+        self.float_button.setText("⇲" if floating else "⧉")
+        self.float_button.setToolTip(
+            "Visszadokkolás: a panel visszakerül a főablak jobb szélére" if floating
+            else "Önálló ablak: a panel átméretezhető, külön ablakba kerül (a beszélgetés megmarad)"
+        )
 
     def _fill_more_menu(self) -> None:
         menu = self.more_menu
