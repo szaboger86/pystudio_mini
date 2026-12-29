@@ -3,7 +3,7 @@
 """
 A program verziója a git-tagből számolódik – nincs kézzel emelt verziószám.
 
-    legutóbbi tag: v0.16.0, azóta 3 commit  →  0.16.0+3
+    legutóbbi tag: v0.16.0, azóta 3 commit (merge nélkül)  →  0.16.0+3
     pont a taggelt commit                    →  0.16.0
 
 A .deb építése (packaging/deb/build_deb.sh) a kiszámolt verziót a csomagba írja
@@ -20,22 +20,28 @@ import subprocess
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent
-_DESCRIBE = re.compile(r"v(\d+\.\d+\.\d+)-(\d+)-g[0-9a-f]+")
+_TAG = re.compile(r"v\d+\.\d+\.\d+")
+
+
+def _git(root: Path, *args: str) -> str | None:
+    try:
+        done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
 
 
 def git_version(root: Path = _ROOT) -> str | None:
-    """A verzió a legutóbbi v<szám> tagből; None, ha nincs git / nincs ilyen tag."""
-    try:
-        done = subprocess.run(
-            ["git", "describe", "--tags", "--long", "--match", "v[0-9]*"],
-            cwd=root, capture_output=True, text=True, timeout=5, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+    """A verzió a legutóbbi v<szám> tagből; None, ha nincs git / nincs ilyen tag.
+    A +N a tag óta készült commitok száma, a merge commitok (Áthozás, Frissítés) nélkül –
+    így mindhárom ágon ugyanannyi."""
+    tag = _git(root, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*")
+    if not tag or not _TAG.fullmatch(tag):
         return None
-    found = _DESCRIBE.fullmatch(done.stdout.strip()) if done.returncode == 0 else None
-    if not found:
+    count = _git(root, "rev-list", "--count", "--no-merges", f"{tag}..HEAD")
+    if count is None or not count.isdigit():
         return None
-    base, count = found.groups()
+    base = tag[1:]
     return base if count == "0" else f"{base}+{count}"
 
 
