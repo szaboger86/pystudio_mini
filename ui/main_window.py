@@ -60,6 +60,7 @@ from ui.branch_delete_dialog import (
 from ui.branch_grid import BranchGrid
 from ui.branch_switch_dialog import BranchSwitchDialog, NewBranchDialog
 from ui.claude_panel import ClaudePanel
+from ui.claude_window import ClaudeWindow
 from ui.color_scheme import themed_icon
 from ui.conflict_bar import ConflictBar
 from ui.desktop import open_path, show_in_folder
@@ -170,7 +171,7 @@ class MiniIDE(QMainWindow):
 
         # Stíluslap az ablakra (a gyerekei – menük, saját párbeszédablakok – öröklik)
         self.setStyleSheet(current_stylesheet())
-        theme_signals.changed.connect(lambda: self.setStyleSheet(current_stylesheet()))
+        theme_signals.changed.connect(self._restyle)
 
         _windows.append(self)
 
@@ -531,6 +532,10 @@ class MiniIDE(QMainWindow):
         # Claude Code panel – a jobb szélen, teljes magasságban (Nézet → Claude Code panel)
         self.claude_panel = ClaudePanel()
         self.claude_panel.close_requested.connect(lambda: self.view_claude_action.setChecked(False))
+        self.claude_panel.float_requested.connect(self._toggle_claude_floating)
+        # Önálló ablakban van-e (Nézet → Claude Code panel ugyanabba az állapotba kapcsol vissza)
+        self._claude_floating = str(_settings().value("layout/claude_floating", False)).lower() in ("true", "1")
+        self._claude_window: ClaudeWindow | None = None
         self.claude_panel.goto_requested.connect(self._goto_from_ai)
         self.claude_panel.files_changed.connect(self._reload_changed_files)
         self.claude_panel.turn_finished.connect(lambda: self.git.refresh())
@@ -971,6 +976,9 @@ class MiniIDE(QMainWindow):
 
     def _show_claude_panel(self, on: bool):
         self.claude_panel.set_project(self.project_root)
+        if self._claude_floating:
+            self._show_claude_window(on)
+            return
         was_visible = self.claude_panel.isVisible()
         if not on and was_visible:
             self._remember_claude_width()
@@ -982,6 +990,49 @@ class MiniIDE(QMainWindow):
         else:
             # Induláskor az ablak még nem kapta meg a végleges méretét – utána számolunk
             QTimer.singleShot(0, self._fit_claude_panel)
+
+    def _restyle(self) -> None:
+        self.setStyleSheet(current_stylesheet())
+        if self._claude_window is not None:  # az önálló ablak nem a főablak gyereke: külön kell
+            self._claude_window.setStyleSheet(current_stylesheet())
+
+    def _toggle_claude_floating(self) -> None:
+        """⧉ gomb: a panel önálló ablakba költözik, vagy vissza a főablak jobb szélére."""
+        floating = not self._claude_floating
+        if not floating:
+            self._hide_claude_window()
+        else:
+            self._remember_claude_width()
+        self._claude_floating = floating
+        _settings().setValue("layout/claude_floating", floating)
+        self.claude_panel.set_floating(floating)
+        if floating:
+            self._show_claude_window(True)
+        else:
+            self.main_splitter.addWidget(self.claude_panel)  # a harmadik elem: a jobb szél
+            self.claude_panel.show()
+            self._fit_claude_panel()
+            self.claude_panel.focus_input()
+
+    def _show_claude_window(self, on: bool) -> None:
+        if not on:
+            self._hide_claude_window()
+            return
+        if self._claude_window is None:
+            self._claude_window = ClaudeWindow(self)
+            self._claude_window.closed.connect(lambda: self.view_claude_action.setChecked(False))
+        window = self._claude_window
+        self.claude_panel.set_floating(True)
+        window.adopt(self.claude_panel)
+        root = self.project_root
+        window.setWindowTitle(f"Claude Code – {root.name}" if root else "Claude Code")
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _hide_claude_window(self) -> None:
+        if self._claude_window is not None and self._claude_window.isVisible():
+            self._claude_window.hide()
 
     def _on_tree_view_changed(self, index: int):
         # Egy körrel később: addigra a fa minimuma is az új nézethez igazodik (különben
@@ -3514,6 +3565,8 @@ class MiniIDE(QMainWindow):
         self._autosave_timer.stop()
         self.explain_panel.shutdown()
         self.claude_panel.shutdown()
+        if self._claude_window is not None:
+            self._claude_window.shutdown()
         for i in range(self.tabs.count()):
             editor = self.tabs.widget(i)
             if isinstance(editor, CodeEditor):

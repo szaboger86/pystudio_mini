@@ -13,6 +13,8 @@ A szerkesztő jobb felső sarkában nyílik meg.
 
 Bal oldali ikonsor → **Keresés és csere**.
 
+- Ha a keresett szöveg egy **fájl nevében** is szerepel (pl. `git_ops`), a találatok tetején
+  egy „Fájlnév egyezik” csoport listázza őket – akkor is, ha a fájl szövege sosem említi a nevét.
 - A találatok fájlonként csoportosítva; kattintásra a fájl megnyílik, a találat kijelölve.
 - **Fájlok** mező: `*.py` (csak Python), `ui/` (csak az ui mappa), `!teszt/` (kihagyás),
   vesszővel elválasztva.
