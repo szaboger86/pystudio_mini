@@ -63,6 +63,7 @@ from ui.theme import (
     STYLES,
     TERMINAL_THEMES,
     color_scheme,
+    current_palette,
     editor_theme,
     style_mode,
     terminal_theme,
@@ -205,6 +206,9 @@ class SettingsDialog(QDialog):
 
         self.setWindowTitle("Beállítások")
         self.setObjectName("settingsDialog")
+        # A dialógus külön ablak: nem örökli a főablak palettáját, ezért magunk adjuk
+        # (a rendszertéma váltása közben sem szabad rossz színnel megnyílnia)
+        self.setPalette(current_palette())
         self.resize(820, 560)
 
         # A bal oldali kategóriagombok: egyszerre csak egy aktív
