@@ -45,11 +45,12 @@ class MergeDialog(QDialog):
         target: str,
         commits: list[IncomingCommit],
         own_files: list[str],
+        sending: bool = False,  # Átvitel: innen másik ágba, ágváltás nélkül
     ) -> None:
         super().__init__(parent)
         self.selected: list[str] = []
         self._commits = commits
-        self.setWindowTitle(f"Kiválogatás egyesével: {source} → {target}")
+        self.setWindowTitle(f"Kiválogatás egyesével (git cherry-pick): {source} → {target}")
         self.resize(820, 560)
 
         layout = QVBoxLayout(self)
@@ -58,15 +59,17 @@ class MergeDialog(QDialog):
 
         head = QLabel(
             f"A(z) <b>{source}</b> ág {len(commits)} új commitjából válogathatsz; a kipipáltak "
-            f"jönnek át ide: <b>{target}</b>."
+            f"{'kerülnek' if sending else 'jönnek'} át ide: <b>{target}</b>."
+            + (" Ágváltás nincs, a munkamappa nem változik." if sending else "")
         )
         head.setWordWrap(True)
         layout.addWidget(head)
 
         info = QLabel(
-            "<b>Kiválogatás (git cherry-pick)</b>: a kijelölt commitok másolata jön át, "
+            "<b>Kiválogatás (git cherry-pick)</b>: a kijelölt commitok másolata "
+            f"{'kerül' if sending else 'jön'} át, "
             "ugyanazzal a címmel és tartalommal, de új azonosítóval. VSCode: <i>Cherry Pick</i>. "
-            "Az összes egyszerre: a Git panel menüjében <i>Összes áthozása (git merge)</i>."
+            f"Az összes egyszerre: a Git panel menüjében <i>{'Összes' if sending else 'Összes áthozása'} (git merge)</i>."
             + (f"<br>A(z) {', '.join(own_files)} a(z) {target} ág saját változata "
                "marad." if own_files else "")
         )
@@ -100,7 +103,7 @@ class MergeDialog(QDialog):
             if commit.is_merge:
                 # Összefésülő commit: kiválogatni nem lehet, csak a teljes áthozással jön
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
-                item.setText(1, f"{title}   (összefésülő – csak az Összes áthozásával)")
+                item.setText(1, f"{title}   (összefésülő – csak git merge-dzsel)")
                 item.setForeground(1, dim)
             else:
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)

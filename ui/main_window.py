@@ -424,6 +424,7 @@ class MiniIDE(QMainWindow):
         self.git_panel.flash = self._flash
         self.git_panel.remote_busy = self._show_remote_busy
         self.git_panel.remote_progress = self._show_remote_progress
+        self.git_panel.switch_branch = self.switch_branch
         self.git_panel.resolve_conflicts = self.resolve_conflicts
         self.git_panel.ai_review = self.run_ai_review
         self.git_panel.current_file = self._current_rel_file

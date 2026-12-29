@@ -393,14 +393,14 @@ QLabel#gitSectionTitle {
 }
 QLabel#gitBranchPath { padding: 2px 0px 4px 0px; }
 /* Áthozás (git merge) gomb: állandó vékony keret, rámutatva a szokásos kitöltés */
-QToolButton#gitMergeButton {
+QToolButton#gitMergeButton, QToolButton#gitSendButton {
     border: 1px solid #3DAEE9;
     border-radius: 3px;
     padding: 3px 5px;
 }
-QToolButton#gitMergeButton:hover { background-color: rgba(61, 174, 233, 0.15); }
-QToolButton#gitMergeButton:pressed { background-color: rgba(61, 174, 233, 0.30); }
-QToolButton#gitMergeButton:disabled { border-color: #BCBEBF; background: transparent; }
+QToolButton#gitMergeButton:hover, QToolButton#gitSendButton:hover { background-color: rgba(61, 174, 233, 0.15); }
+QToolButton#gitMergeButton:pressed, QToolButton#gitSendButton:pressed { background-color: rgba(61, 174, 233, 0.30); }
+QToolButton#gitMergeButton:disabled, QToolButton#gitSendButton:disabled { border-color: #BCBEBF; background: transparent; }
 QPushButton#gitCommitButton {
     background-color: #3daee9;
     color: #ffffff;

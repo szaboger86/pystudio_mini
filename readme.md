@@ -488,6 +488,18 @@ Javasolt név: main → `v0.13.2`, más ág → `v0.13.2-dev`; a verziószám a 
 Áthozás (`git merge --no-ff`) a jelenlegi ágba. Az ág saját fájljai (`BRANCH_OWN_FILES`, pl.
 `app_version.py`) a célág változatában maradnak. Eredmény: ok / uptodate / conflict / error.
 
+### merge_into_other
+Átvitel a jelenlegi ágból egy másik helyi ágba, ágváltás nélkül (`git merge-tree` + `commit-tree`). A
+munkamappához nem nyúl; a célág saját fájljai (`BRANCH_OWN_FILES`) maradnak. Ütközésnél semmi nem
+változik. Eredmény: ok / uptodate / conflict / error.
+
+### pick_into_other
+Kiválogatás (`git cherry-pick`) egy másik helyi ágba, ágváltás nélkül. Az eredeti üzenet és szerző megmarad.
+Mindet vagy semmit: ütközésnél a célág nem változik.
+
+### send_steps
+A `dev → preview → main` út hátralévő lépései a jelenlegi ágtól – ebből lesz a „⚡ Végig” menüpont.
+
 ### pick_commits
 Kiválogatás (`git cherry-pick`) – a kijelölt commitokat egyenként, a legrégebbitől viszi át
 ugyanazzal a címmel és tartalommal. Ütközésnél megáll; az ütközéssáv Elfogad gombja után folytatja.
