@@ -748,7 +748,7 @@ class ClaudePanel(QFrame):
         self._settings_watcher.directoryChanged.connect(lambda _p: self._settings_timer.start())
 
         self.status_label = QLabel()
-        self.status_label.setStyleSheet("color: palette(mid);")
+        self.status_label.setStyleSheet("font-weight: bold;")
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
 
@@ -1519,8 +1519,10 @@ class ClaudePanel(QFrame):
         if self._busy:
             seconds = int(time.time() - self._started)
             self.status_label.setText(f"⏳ {self._status or 'Dolgozik…'} ({seconds} mp)")
+            self.status_label.setStyleSheet("font-weight: bold; color: palette(highlight);")
         else:
             self.status_label.setText(self._status)
+            self.status_label.setStyleSheet("font-weight: bold;")
 
     def _add_info(self, text: str) -> None:
         self._entries.append({"kind": "info", "text": text})
