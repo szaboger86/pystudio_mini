@@ -16,10 +16,14 @@ QToolBar#ribbonToolBar {
 }
 
 #ribbonBar,
-#ribbonTopRow,
 #ribbonStack,
 #ribbonPage {
     background: #ffffff;
+}
+
+/* A fülsor (a „menüsor”) az eredeti Qt-s felületszín; a gombok sávja alatta hófehér */
+#ribbonTopRow {
+    background: palette(window);
 }
 
 /* --- Fájl gomb: Office-kék felirat --- */
@@ -45,10 +49,10 @@ QToolBar#ribbonToolBar {
 
 /* --- Fülek: aláhúzással jelölt aktív fül, mint az új Office-ban --- */
 #ribbonBar QTabBar#ribbonTabs {
-    background: #ffffff;
+    background: palette(window);
 }
 #ribbonBar QTabBar#ribbonTabs::tab {
-    background: #ffffff;
+    background: transparent;
     color: #323130;
     border: none;
     border-bottom: 3px solid transparent;
@@ -56,9 +60,10 @@ QToolBar#ribbonToolBar {
     margin: 0px 2px 0px 0px;
 }
 #ribbonBar QTabBar#ribbonTabs::tab:hover {
-    background: #f3f2f1;
+    background: rgba(0, 0, 0, 0.06);
 }
 #ribbonBar QTabBar#ribbonTabs::tab:selected {
+    background: #ffffff;  /* az aktív fül egybeolvad a fehér szalaggal */
     color: #2b579a;
     font-weight: bold;
     border-bottom: 3px solid #2b579a;

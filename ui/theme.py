@@ -221,6 +221,17 @@ def _read(path: Path) -> str:
         return ""
 
 
+def _statusbar_qss(dark: bool) -> str:
+    """A főablak állapotsora: sötétebb kék, fehér szöveggel."""
+    bg, edge = ("#174e72", "#113b57") if dark else ("#1d5f8a", "#164a6c")
+    return f"""
+
+QStatusBar {{ background-color: {bg}; color: #ffffff; border-top: 1px solid {edge}; }}
+QStatusBar QLabel, QStatusBar QToolButton {{ color: #ffffff; background: transparent; }}
+QStatusBar QToolButton:hover {{ background-color: rgba(255, 255, 255, 40); }}
+"""
+
+
 def build_stylesheet(style: str, dark: bool, editor: str) -> str:
     """A teljes QSS: stílusfájl (+ sötétítés és kézi finomhangolás) + szerkesztő."""
     qss_path = STYLES_DIR / STYLES[style][1]
@@ -239,6 +250,8 @@ def build_stylesheet(style: str, dark: bool, editor: str) -> str:
         ("{{CLOSE}}", f"close-{variant}.svg"),
     ):
         qss = qss.replace(placeholder, (icons / name).as_posix())
+
+    qss += _statusbar_qss(dark)
 
     # A kódszerkesztő színei a szerkesztő-témából (ezt nem sötétítjük)
     colors = EDITOR[editor]
