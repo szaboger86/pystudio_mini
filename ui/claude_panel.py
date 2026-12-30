@@ -31,10 +31,14 @@ from pathlib import Path
 from PySide6.QtCore import (
     QBuffer,
     QByteArray,
+    QEvent,
     QFileSystemWatcher,
     QIODevice,
     QObject,
     QProcess,
+    Property,
+    QPointF,
+    QPropertyAnimation,
     QRectF,
     QSettings,
     QSize,
@@ -542,6 +546,149 @@ def encode_image(image: QImage) -> tuple[str, str]:
     return media, base64.b64encode(bytes(data)).decode("ascii")
 
 
+def _mix(base: QColor, accent: QColor, ratio: float) -> QColor:
+    """Az `accent` színt `ratio` arányban keveri a `base`-hez (halvány tónus)."""
+    return QColor(
+        round(base.red() * (1 - ratio) + accent.red() * ratio),
+        round(base.green() * (1 - ratio) + accent.green() * ratio),
+        round(base.blue() * (1 - ratio) + accent.blue() * ratio),
+    )
+
+
+def robot_pixmap(color: QColor, happy: bool, size: int = 22) -> QPixmap:
+    """Egyszínű robotfej: dolgozik (kerek, figyelő szemek) vagy kész (mosolygó, csukott szemek)."""
+    ratio = 2.0
+    pix = QPixmap(int(size * ratio), int(size * ratio))
+    pix.setDevicePixelRatio(ratio)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(color, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    unit = size / 22
+    painter.scale(unit, unit)
+    painter.drawLine(11, 2, 11, 5)  # antenna
+    painter.setBrush(color)
+    painter.drawEllipse(QRectF(9.6, 0.6, 2.8, 2.8))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawRoundedRect(QRectF(3, 5.5, 16, 13), 3.5, 3.5)  # fej
+    painter.drawLine(1, 11, 3, 11)  # fülek
+    painter.drawLine(19, 11, 21, 11)
+    if happy:
+        for cx in (8, 14):  # ^ ^ szem
+            painter.drawPolyline([QPointF(cx - 1.8, 11.2), QPointF(cx, 9.4), QPointF(cx + 1.8, 11.2)])
+        painter.drawArc(QRectF(7.5, 11.5, 7, 4.5), 200 * 16, 140 * 16)  # mosoly
+    else:
+        painter.setBrush(color)
+        painter.drawEllipse(QRectF(6.3, 8.6, 3.4, 3.4))
+        painter.drawEllipse(QRectF(12.3, 8.6, 3.4, 3.4))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawLine(8, 15, 14, 15)  # egyenes száj
+    painter.end()
+    return pix
+
+
+class StatusToast(QWidget):
+    """Halvány, lebegő jelzés a szülő (a beszélgetési nézet) tetején, középen; fade-del jelenik meg.
+
+    Mindent maga rajzol (nincs QGraphicsEffect: az első megjelenéskor üresre rajzolt)."""
+
+    FADE_IN_MS = 220
+    FADE_OUT_MS = 450
+    ICON = 22
+    PAD_X, PAD_Y, GAP = 12, 7, 8
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._text = ""
+        self._accent = QColor("#888888")
+        self._tint = QColor("#eeeeee")
+        self._edge = QColor("#cccccc")
+        self._text_color = QColor("#000000")
+        self._icon = QPixmap()
+        self._opacity = 0.0
+        self._fade = QPropertyAnimation(self, b"opacity", self)
+        self._fade.finished.connect(self._after_fade)
+        self._fading_out = False
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.timeout.connect(self.fade_out)
+        self.hide()
+
+    def _get_opacity(self) -> float:
+        return self._opacity
+
+    def _set_opacity(self, value: float) -> None:
+        self._opacity = value
+        self.update()
+
+    opacity = Property(float, _get_opacity, _set_opacity)
+
+    def show_message(self, text: str, *, busy: bool, hide_after_ms: int = 0) -> None:
+        pal = self.palette()
+        base = pal.color(QPalette.ColorRole.Window)
+        accent = pal.color(QPalette.ColorRole.Highlight) if busy else QColor("#2e9d4f")
+        self._accent = accent
+        self._tint = _mix(base, accent, 0.16)
+        self._edge = _mix(base, accent, 0.45)
+        self._text_color = pal.color(QPalette.ColorRole.WindowText)
+        self._text = text
+        self._icon = robot_pixmap(accent, happy=not busy, size=self.ICON)
+        font = self.font()
+        font.setBold(True)
+        self.setFont(font)
+        text_w = self.fontMetrics().horizontalAdvance(text)
+        height = max(self.ICON, self.fontMetrics().height()) + 2 * self.PAD_Y
+        self.resize(self.PAD_X * 2 + self.ICON + self.GAP + text_w, height)
+        self.reposition()
+        self._hide_timer.stop()
+        if not self.isVisible() or self._fading_out:
+            self._start_fade(1.0, self.FADE_IN_MS)
+            self.show()
+            self.raise_()
+        self.update()
+        if hide_after_ms:
+            self._hide_timer.start(hide_after_ms)
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setOpacity(self._opacity)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        painter.setPen(QPen(self._edge, 1))
+        painter.setBrush(self._tint)
+        painter.drawRoundedRect(rect, 8, 8)
+        painter.drawPixmap(self.PAD_X, (self.height() - self.ICON) // 2, self._icon)
+        painter.setPen(self._text_color)
+        text_rect = QRectF(self.PAD_X + self.ICON + self.GAP, 0, self.width(), self.height())
+        painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._text)
+
+    def fade_out(self) -> None:
+        if self.isVisible() and not self._fading_out:
+            self._hide_timer.stop()
+            self._start_fade(0.0, self.FADE_OUT_MS)
+
+    def _start_fade(self, target: float, duration: int) -> None:
+        self._fading_out = target == 0.0
+        self._fade.stop()
+        self._fade.setDuration(duration)
+        self._fade.setStartValue(self._opacity)
+        self._fade.setEndValue(target)
+        self._fade.start()
+
+    def _after_fade(self) -> None:
+        if self._fading_out:
+            self._fading_out = False
+            self.hide()
+
+    def reposition(self) -> None:
+        parent = self.parentWidget()
+        if parent is not None:
+            self.move(max(0, (parent.width() - self.width()) // 2), 8)
+
+
 class PromptEdit(QPlainTextEdit):
     """Beviteli mező: Enter = küldés, Shift+Enter = új sor."""
 
@@ -624,6 +771,9 @@ class ClaudePanel(QFrame):
         self._clock.timeout.connect(self._update_status)
 
         self._build_ui()
+        self.toast = StatusToast(self.view)
+        self._toast_done_shown = ""
+        self.view.installEventFilter(self)
         claude_account.signals.changed.connect(self._render)
         self._update_usage()
         self._render()
@@ -1520,9 +1670,17 @@ class ClaudePanel(QFrame):
             seconds = int(time.time() - self._started)
             self.status_label.setText(f"⏳ {self._status or 'Dolgozik…'} ({seconds} mp)")
             self.status_label.setStyleSheet("font-weight: bold; color: palette(highlight);")
+            self.toast.show_message(f"⏳ {self._status or 'Dolgozik…'} ({seconds} mp)", busy=True)
+            self._toast_done_shown = ""
         else:
             self.status_label.setText(self._status)
             self.status_label.setStyleSheet("font-weight: bold;")
+            if self._status.startswith("Kész"):
+                if self._status != self._toast_done_shown:  # egyszer, a befejezéskor
+                    self._toast_done_shown = self._status
+                    self.toast.show_message(f"✓ {self._status}", busy=False, hide_after_ms=4000)
+            else:
+                self.toast.fade_out()
 
     def _add_info(self, text: str) -> None:
         self._entries.append({"kind": "info", "text": text})
@@ -1572,9 +1730,15 @@ class ClaudePanel(QFrame):
             + (f"<br><br>{html.escape(self._session_info).replace(chr(10), '<br>')}" if self._session_info else "")
         )
 
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self.view and event.type() == QEvent.Type.Resize:
+            self.toast.reposition()
+        return super().eventFilter(obj, event)
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._update_chat_title()
+        self.toast.reposition()
 
     def _render(self, force_bottom: bool = False) -> None:
         self._update_chat_title()
