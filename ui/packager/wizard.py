@@ -200,6 +200,10 @@ class WelcomePage(QWizardPage):
         layout.addStretch()
 
 
+# Erről az ágról nem készül csomag: folyamatosan változó fejlesztői ág, nincs rajta kiadott állapot
+BLOCKED_BRANCH = "dev"
+
+
 class DetailsPage(QWizardPage):
     def __init__(self, wizard: PackageWizard):
         super().__init__(wizard)
@@ -282,7 +286,36 @@ class DetailsPage(QWizardPage):
 
         self.error = QLabel()
         self.error.setObjectName("wizardErrorLabel")
+        self.error.setWordWrap(True)  # a hosszú indoklás tördelődjön, ne tágítsa az ablakot
         form.addRow("", self.error)
+
+        self.source.currentIndexChanged.connect(self._refresh_block)
+
+    def _blocked_branch(self) -> str:
+        """A „dev" ág neve, ha a csomag forrása az (munkamappánál: a most kiválasztott ág); különben üres."""
+        ref = self.source.currentData() or project_info.current_branch(self.wiz.info.root_path)
+        return ref if ref == BLOCKED_BRANCH else ""
+
+    def _refresh_block(self):
+        blocked = self._blocked_branch()
+        if blocked:
+            reason = (
+                f"A „{blocked}” ágból nem készíthető csomag: ez a folyamatosan változó fejlesztői ág, "
+                "nincs rajta kiadott, megbízható állapot. Válts a preview vagy a main ágra "
+                "(vagy másik, pl. teszt ágra), esetleg válaszd forrásnak azt."
+            )
+            self.error.setText(reason)
+        else:
+            reason = ""
+            self.error.clear()
+        next_button = self.wiz.button(QWizard.WizardButton.NextButton)
+        if next_button is not None:
+            # Rich text: a tooltip is tördelődik (sima szöveg egy sorban maradna)
+            next_button.setToolTip(f"<div style='width: 320px'>{reason}</div>" if reason else "")
+        self.completeChanged.emit()
+
+    def isComplete(self) -> bool:
+        return not self._blocked_branch()
 
     def _own_script_toggled(self, on: bool):
         # A saját csomagoló mindent maga intéz: az adatmezők ilyenkor nem számítanak
@@ -295,6 +328,13 @@ class DetailsPage(QWizardPage):
 
     def initializePage(self):
         self._own_script_toggled(self._uses_own_script())
+        self._refresh_block()
+
+    def cleanupPage(self):
+        next_button = self.wiz.button(QWizard.WizardButton.NextButton)
+        if next_button is not None:
+            next_button.setToolTip("")  # a Vissza gombbal elhagyva ne maradjon ott a tooltip
+        super().cleanupPage()
 
     def _browse_icon(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -311,6 +351,8 @@ class DetailsPage(QWizardPage):
         )
 
     def validatePage(self) -> bool:
+        if self._blocked_branch():
+            return False
         info = self.wiz.info
         info.use_own_script = self._uses_own_script()
         info.git_ref = self.source.currentData() or ""
@@ -665,7 +707,7 @@ class PackageWizard(QWizard):
         self.setWindowTitle("Csomag készítése a projektből")
         self.setWizardStyle(QWizard.WizardStyle.ModernStyle)
         self.setOption(QWizard.WizardOption.NoBackButtonOnLastPage, True)
-        self.resize(760, 600)
+        self.resize(760, 680)
         _set_hungarian_button_texts(self)
         self.fmt = fmt
         self.info = project_info.load(root)

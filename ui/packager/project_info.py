@@ -180,6 +180,11 @@ def git_branches(root: Path) -> list[str]:
     return [b for b in out.splitlines() if b]
 
 
+def current_branch(root: Path) -> str:
+    """A kiválasztott (HEAD) ág neve; üres, ha nem git-projekt vagy detached HEAD."""
+    return _git(root, "branch", "--show-current")
+
+
 def _entry_point(root: Path, slug: str) -> str:
     """A belépési pont a projekthez képest (pl. "main.py" vagy "app/main.py")."""
     names = ("main.py", "app.py", "__main__.py", f"{slug}.py", f"{slug.replace('-', '_')}.py")
