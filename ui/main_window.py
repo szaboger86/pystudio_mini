@@ -127,6 +127,7 @@ from ui.theme import (
     style_mode,
     theme_signals,
 )
+from ui.toast import EditorToast
 
 # Az összes nyitott IDE-ablak (referencia nélkül a Python törölné őket)
 _windows: list["MiniIDE"] = []
@@ -238,6 +239,12 @@ class MiniIDE(QMainWindow):
         self.save_action = QAction("Mentés", self)
         self.save_action.setShortcut(QKeySequence("Ctrl+S"))
         self.save_action.triggered.connect(self.save_current_file)
+
+        self.reload_action = QAction("Oldal újratöltése", self)
+        # Ctrl+R: F-billentyű nélkül (laptopon az F5 gyakran fényerő). A Super+R a KDE Spectacle-é.
+        self.reload_action.setShortcuts([QKeySequence("Ctrl+R"), QKeySequence("Meta+F5")])
+        self.reload_action.setToolTip("Az aktív fül újratöltése a lemezről (Ctrl+R)")
+        self.reload_action.triggered.connect(self.reload_current_file)
 
         self.exit_action = QAction("Kilépés", self)
         self.exit_action.setShortcut(QKeySequence("Ctrl+Q"))
@@ -456,6 +463,7 @@ class MiniIDE(QMainWindow):
             self.project_tree.tree.addAction(action)
 
         self.tabs = ProjectTabWidget()
+        self.toast = EditorToast(self.tabs, lambda: self.tabs.tabBar().height())
         self.tabs.tabCloseRequested.connect(self._close_tab)
         self.tabs.currentChanged.connect(lambda _i: self._update_cursor_label())
         self.tabs.currentChanged.connect(lambda _i: self._update_preview_source())
@@ -622,6 +630,7 @@ class MiniIDE(QMainWindow):
         file_menu.addSeparator()
         file_menu.addAction(self.save_action)
         file_menu.addAction(self.save_as_action)
+        file_menu.addAction(self.reload_action)
         file_menu.addAction(self.history_action)
         file_menu.addSeparator()
         file_menu.addAction(self.settings_action)
@@ -720,6 +729,7 @@ class MiniIDE(QMainWindow):
         "open_folder_action": ("folder-open", "folder-open"),
         "open_file_action": ("document-open", "document-open"),
         "save_action": ("document-save", "document-save"),
+        "reload_action": ("view-refresh", "document-open"),
         "undo_action": ("edit-undo", "undo"),
         "redo_action": ("edit-redo", "redo"),
         "format_action": ("format-text-code", "format"),
@@ -764,7 +774,8 @@ class MiniIDE(QMainWindow):
     # vagy "@menü_attribútum|Felirat" lenyíló gomb egy almenühöz.
     RIBBON_LAYOUT = (
         ("Kezdőlap", (
-            ("Fájl", ("new_project_action", "new_file_action", "open_folder_action", "open_file_action", "save_action")),
+            ("Fájl", ("new_project_action", "new_file_action", "open_folder_action", "open_file_action", "save_action",
+                      "reload_action")),
             ("Visszavonás", ("undo_action", "redo_action")),
             ("Futtatás", ("run_action", "stop_action")),
             ("Eszközök", ("open_terminal_action", "preview_action")),
@@ -1097,6 +1108,34 @@ class MiniIDE(QMainWindow):
         if end_block.position() == cursor.selectionEnd() and last > first:
             last -= 1  # a kijelölés a következő sor elején ér véget
         return rel, first, last
+
+    def reload_current_file(self):
+        """Ctrl+R / Kezdőlap → Oldal újratöltése: csak az aktív fül töltődik újra a lemezről."""
+        editor = self.tabs.currentWidget()
+        if not isinstance(editor, CodeEditor):
+            self._flash("Nincs megnyitott fájl")
+            return
+        name = editor.file_path.name
+        if editor.is_dirty:
+            if QMessageBox.question(
+                self,
+                "Oldal újratöltése",
+                f"A(z) {name} fülön mentetlen változás van.\n\n"
+                "Újratöltöm a lemezről? (A mostani szöveg a helyi előzményekbe kerül.)",
+            ) != QMessageBox.StandardButton.Yes:
+                return
+            local_history.record(editor.file_path, editor.toPlainText(), "Újratöltés előtt")
+        if not editor.file_path.exists():
+            self._flash(f"{name}: a fájl nem létezik a lemezen")
+            return
+        changed = editor.reload_from_disk()
+        self._update_tab_title(editor)
+        self._update_preview_source()
+        self.preview.refresh()  # a hivatkozott .css / kép változása az előnézetben is látsszon
+        if changed:
+            self.toast.show_message(f"⟳  {name} újratöltve")
+        else:
+            self.toast.show_message(f"{name}: nincs változás a lemezen", ok=False)
 
     def _reload_changed_files(self, paths: list):
         """Claude módosította a fájlt: a nyitott fül újratöltődik (ha nincs benne mentetlen változás)."""

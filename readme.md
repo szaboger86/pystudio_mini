@@ -69,6 +69,7 @@ tárolójában megvannak a `python3-pyside6` csomagok (például Debian 13).
 | `Ctrl+O` | Mappa megnyitása projektként |
 | `Ctrl+Alt+N` | Új projekt |
 | `Ctrl+S` | Mentés |
+| `Ctrl+R` | Oldal újratöltése (az aktív fül a lemezről) |
 | `F5` / `Shift+F5` | Futtatás / leállítás |
 | `Ctrl+Shift+F` | Keresés a projektben |
 | `Ctrl+Shift+I` | Ruff: javítás és formázás |
