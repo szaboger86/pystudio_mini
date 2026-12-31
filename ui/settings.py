@@ -988,7 +988,7 @@ class SettingsDialog(QDialog):
         self._radios_with_hints(page, box, modes, claude_panel.saved_mode(),
                                 lambda key: claude_panel.set_pref("mode", key))
         box.addWidget(self._create_section_title("Modell (a panelen a négyzetes ikon)"))
-        models = {value: (label, "") for value, label, _glyph in claude_panel.MODELS}
+        models = {value: (label, hint) for value, label, hint, _glyph in claude_panel.MODELS}
         self._radios_with_hints(page, box, models, claude_panel.saved_model(),
                                 lambda key: claude_panel.set_pref("model", key))
 

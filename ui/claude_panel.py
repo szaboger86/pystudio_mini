@@ -94,12 +94,19 @@ MODES = (
      "(push, törlés, sudo, telepítés, projekten kívüli fájl, MCP-eszköz).", "✎"),
     ("plan", "Csak tervez", "Csak olvas és tervet készít – semmit nem módosít.", "☰"),
 )
-# (érték, felirat, ikonjel) – üres érték: a Claude Code saját alapértelmezett modellje
+# (érték, felirat, súgó, ikonjel) – üres érték: a Claude Code saját alapértelmezett modellje
 MODELS = (
-    ("", "Alapértelmezett modell", "A"),
-    ("opus", "Opus", "O"),
-    ("sonnet", "Sonnet", "S"),
-    ("haiku", "Haiku", "H"),
+    ("", "Alapértelmezett modell",
+     "Amit a Claude Code a fiókodhoz alapból választ – ha nem tudod, melyiket kérd, ez a jó kezdés.", "A"),
+    ("opus", "Opus",
+     "A legerősebb: összetett, többlépéses feladatokra, nagyobb átalakításra, nehéz hibák felderítésére "
+     "és tervezésre. Lassabb, és a használati keretből többet fogyaszt.", "O"),
+    ("sonnet", "Sonnet",
+     "Kiegyensúlyozott: gyors és ügyes – a mindennapi kódoláshoz, hibajavításhoz, új funkciókhoz "
+     "általában ez a legjobb választás.", "S"),
+    ("haiku", "Haiku",
+     "A leggyorsabb és legkíméletesebb: egyszerű kérdésekhez, kis módosításokhoz, magyarázathoz, "
+     "gyors átnézéshez. Összetett feladatnál gyengébb.", "H"),
 )
 ICON_SIZE = 20
 
@@ -1019,7 +1026,7 @@ class ClaudePanel(QFrame):
         for button, items, current, round_frame, title, setter in (
             (self.mode_button, [(v, label, hint, g) for v, label, hint, g in MODES],
              self.mode, True, "Mód – mit tehet Claude kérdés nélkül", self._set_mode),
-            (self.model_button, [(v, label, "", g) for v, label, g in MODELS],
+            (self.model_button, [(v, label, hint, g) for v, label, hint, g in MODELS],
              self.model, False, "Modell (a következő üzenettől)", self._set_model),
         ):
             menu = button.menu()
@@ -1032,7 +1039,8 @@ class ClaudePanel(QFrame):
                 action.setCheckable(True)
                 action.setChecked(value == current)
                 if hint:
-                    action.setToolTip(hint)
+                    # Rich text: a hosszú leírás tördelődik (sima szöveg egy széles sorban maradna)
+                    action.setToolTip(f"<div style='width: 300px'>{hint}</div>")
                 action.triggered.connect(lambda _c=False, v=value, f=setter: f(v))
                 if value == current:
                     button.setIcon(glyph_icon(glyph, colour, round_frame))
